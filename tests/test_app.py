@@ -1,0 +1,58 @@
+"""Страницы Streamlit открываются без ошибок на пустой и на заполненной базе."""
+
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from registry import db, service
+from registry.policy import load_controls, load_policy
+from scanner.scan import scan
+
+APP = str(Path(__file__).resolve().parent.parent / "app.py")
+PAGES = ["Проверка", "Реестр", "Риски"]
+
+
+@pytest.fixture
+def db_file(tmp_path, monkeypatch):
+    path = tmp_path / "registry.db"
+    monkeypatch.setenv("MCP_CHECK_DB", str(path))
+    return path
+
+
+def open_page(page: str) -> AppTest:
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.run()
+    at.sidebar.radio[0].set_value(page).run()
+    assert not at.exception, at.exception
+    return at
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_pages_on_empty_db(db_file, page):
+    open_page(page)
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_pages_on_filled_db(db_file, page):
+    conn = db.connect(db_file)
+    policy, controls = load_policy(), load_controls()
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    for name in ["mcp_local_setup.json", "skill_meeting_notes.md", "mcp_team.json"]:
+        for result in scan((examples / name).read_bytes(), name):
+            service.submit(conn, result, policy, controls, date.today())
+    service.decide(conn, 1, allow=True, owner="Отдел", decided_by="Иванов",
+                   valid_until=date.today() + timedelta(days=30), comment="проверено",
+                   policy=policy, today=date.today())
+    waiting = service.stats(conn)["waiting"]
+    risks = len(service.list_risks(conn))
+    conn.close()
+
+    at = open_page(page)
+    if page == "Реестр":
+        assert waiting > 0
+        assert at.metric[1].value == str(waiting)  # «Ждёт безопасника»
+    if page == "Риски":
+        assert risks > 0
+        assert len(at.dataframe[0].value) == risks

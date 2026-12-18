@@ -1,0 +1,43 @@
+{
+  "servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2025.8.21",
+        "/srv/projects/docs"
+      ]
+    },
+    "git": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mcp-server-git==0.6.2",
+        "mcp-server-git",
+        "--repository",
+        "/srv/projects/app"
+      ]
+    },
+    "search": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-e",
+        "SEARCH_TOKEN",
+        "ghcr.io/example/search-mcp@sha256:a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
+      ],
+      "env": {
+        "SEARCH_TOKEN": "${SEARCH_TOKEN}"
+      }
+    },
+    "docs": {
+      "type": "http",
+      "url": "https://docs.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${input:docs-token}"
+      }
+    }
+  }
+}

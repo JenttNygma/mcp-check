@@ -1,0 +1,14 @@
+[server]
+# Входа по паролю нет, поэтому приложение слушает только этот компьютер.
+address = "localhost"
+headless = true
+# Размер загружаемого файла в мегабайтах.
+maxUploadSize = 1
+
+[browser]
+# Не отправлять статистику использования в интернет.
+gatherUsageStats = false
+
+[client]
+# Без кнопки Deploy: публиковать прототип не нужно.
+toolbarMode = "minimal"

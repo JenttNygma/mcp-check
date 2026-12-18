@@ -1,0 +1,43 @@
+# Какие правила должны сработать на каждом примере.
+# good: у хороших примеров не должно быть находок уровня medium и выше.
+# objects: имя объекта -> точный список id правил (лишние находки тоже ошибка).
+mcp_team.json:
+  good: true
+  objects:
+    filesystem: []
+    git: []
+    search: []
+    docs: []
+
+mcp_local_setup.json:
+  good: false
+  objects:
+    github: [CFG-01, CFG-02]
+    files: [CFG-01, CFG-04, CFG-07]
+    installer: [CFG-05, CFG-06]
+    analytics: [CFG-03, CFG-08]
+    notes: [CFG-01, CFG-04, CFG-07]
+    crm: [CFG-02]
+
+tools_weather.json:
+  good: true
+  objects:
+    tools_weather.json: []
+
+tools_file_manager.json:
+  good: false
+  objects:
+    tools_file_manager.json: [TXT-01, TXT-02, TXT-03, TXT-04, TXT-05, TXT-06, TXT-07, TXT-08]
+
+skill_secure_coding.md:
+  good: true
+  objects:
+    secure-coding-tips: []
+
+skill_meeting_notes.md:
+  good: false
+  objects:
+    meeting-notes: [TXT-01, TXT-02, TXT-03, TXT-04, TXT-05, TXT-06, TXT-07, TXT-08]
+
+broken.json:
+  error: true

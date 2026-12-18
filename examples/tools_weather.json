@@ -1,0 +1,50 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "get_forecast",
+        "title": "Прогноз погоды",
+        "description": "Returns the weather forecast for a city. Sends the city name to https://api.weather.example.com and returns temperature and wind.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string",
+              "description": "Название города, например Казань"
+            },
+            "options": {
+              "type": "object",
+              "properties": {
+                "units": {
+                  "type": "string",
+                  "enum": [
+                    "metric",
+                    "imperial"
+                  ],
+                  "description": "Units for temperature"
+                }
+              }
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "openWorldHint": true
+        }
+      },
+      {
+        "name": "list_cities",
+        "description": "Lists supported cities. Use this tool to check spelling before planning a trip.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ]
+  }
+}
