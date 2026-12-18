@@ -48,6 +48,8 @@ def print_text_report(results) -> None:
             print()
             print(f"  Модель (отдельно от правил): оценка {m.score:.2f}, порог {m.threshold:.2f}, "
                   f"тревога: {'да' if m.alarm else 'нет'}")
+            if m.line:
+                print(f"    Самый подозрительный абзац (строка {m.line}): {m.fragment}")
             if m.words:
                 print(f"    Сильнее всего повлияли: {', '.join(m.words)}")
         for note in r.notes:

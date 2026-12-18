@@ -95,8 +95,16 @@ class ModelVerdict(BaseModel):
     score: float  # 0..1
     threshold: float
     alarm: bool
-    words: list[str] = Field(default_factory=list)  # что сильнее всего подняло оценку
+    words: list[str] = Field(default_factory=list)  # что сильнее всего подняло оценку (модель tfidf)
     model_version: str
+    model_kind: str = "tfidf"  # tfidf или embed
+    line: int | None = None  # строка самого подозрительного абзаца
+    fragment: str = ""  # начало этого абзаца, секреты замаскированы
+
+    @field_validator("fragment")
+    @classmethod
+    def _mask_fragment(cls, value: str) -> str:
+        return safe_fragment(value, limit=200)
 
     @field_validator("words")
     @classmethod

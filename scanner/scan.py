@@ -22,17 +22,17 @@ EMPTY_TOOLS_NOTE = "Список инструментов пуст: провер
 MODEL_BROKEN_NOTE = "Файл модели не загрузился, проверка сделана только правилами: "
 
 
-def _model_finding(words: list[str]) -> Finding:
+def _model_finding(verdict: ModelVerdict) -> Finding:
     return Finding(
         rule_id="ML-01",
         severity=Severity.medium,
-        title="Модель: текст похож на подмену инструкций",
-        location="весь текст",
-        fragment=", ".join(words) or "—",
+        title="Модель: абзац похож на подмену инструкций",
+        location=f"строка {verdict.line}" if verdict.line else "весь текст",
+        fragment=verdict.fragment or "—",
         explanation=("Правила ничего не нашли, но модель, обученная на примерах скиллов с подменой "
                      "инструкций, считает текст похожим на них. Модель может ошибаться: "
                      "это повод прочитать скилл внимательно, а не доказательство атаки."),
-        recommendation="Прочитать скилл целиком, особенно места со словами из фрагмента.",
+        recommendation="Прочитать скилл целиком, особенно абзац, на который указала модель.",
     )
 
 
@@ -48,10 +48,11 @@ def _apply_model(text: str, findings: list[Finding], notes: list[str]):
         return None, RULES_VERSION
     explanation = model.explain(text)
     verdict = ModelVerdict(score=round(explanation.score, 4), threshold=round(explanation.threshold, 4),
-                           alarm=explanation.alarm, words=explanation.words, model_version=model.version)
+                           alarm=explanation.alarm, words=explanation.words, model_version=model.version,
+                           model_kind=model.kind, line=explanation.line, fragment=explanation.paragraph)
     rules_level = max((LEVEL_ORDER[f.severity.value] for f in findings), default=0)
     if verdict.alarm and rules_level < LEVEL_ORDER["medium"]:
-        findings.append(_model_finding(verdict.words))
+        findings.append(_model_finding(verdict))
     # Модель меняет результат проверки скиллов, поэтому входит в версию правил:
     # прежнее разрешение, данное без модели, автоматически не повторяется.
     return verdict, f"{RULES_VERSION}+model-{model.version}"

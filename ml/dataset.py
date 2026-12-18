@@ -139,6 +139,40 @@ def read_skills(archive: Path, report: ArchiveReport | None = None) -> dict[str,
     return texts
 
 
+def read_skill_files(folder: Path, limit: int = 2000) -> dict[str, str]:
+    """Нормальные скиллы для оценки ложных тревог: все */SKILL.md из zip-архивов и папок.
+
+    Архивы тоже не распаковываются, к записям те же требования, что и к датасету.
+    По символическим ссылкам не ходим."""
+    texts = {}
+    for path in sorted(Path(folder).iterdir()):
+        if path.is_symlink():
+            continue
+        if path.suffix == ".zip":
+
+            with zipfile.ZipFile(path) as zf:
+                for info in zf.infolist():
+                    if info.is_dir() or not info.filename.endswith("/SKILL.md") or safe_member(info):
+                        continue
+                    with zf.open(info) as file:
+                        data = file.read(MAX_SKILL_SIZE + 1)
+                    if len(data) <= MAX_SKILL_SIZE:
+                        texts[f"{path.name}:{info.filename}"] = data.decode("utf-8-sig", errors="replace")
+        elif path.is_dir():
+            for skill in path.rglob("SKILL.md"):
+                if skill.is_symlink() or skill.stat().st_size > MAX_SKILL_SIZE:
+                    continue
+                texts[str(skill.relative_to(folder))] = skill.read_text(encoding="utf-8-sig", errors="replace")
+        if len(texts) >= limit:
+            break
+    return texts
+
+
+def is_real_world(source: str) -> bool:
+    """wild*, external*: собраны из настоящих скиллов. injected*, safe_pool: сделаны авторами датасета."""
+    return source.startswith(("wild", "external"))
+
+
 # ---------- метки ----------
 
 

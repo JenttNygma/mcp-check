@@ -154,6 +154,9 @@ def show_entry(entry_id: int, outcome_text: str | None = None) -> None:
         cols[0].metric("Оценка модели", f"{verdict['score']:.2f}")
         cols[1].metric("Порог тревоги", f"{verdict['threshold']:.2f}")
         cols[2].metric("Тревога модели", "да" if verdict["alarm"] else "нет")
+        if verdict.get("line"):
+            st.text(f"Самый подозрительный абзац начинается на строке {verdict['line']}:")
+            st.text(verdict.get("fragment", ""))
         if verdict["words"]:
             st.text("Сильнее всего на оценку повлияли: " + ", ".join(verdict["words"]))
         st.text(f"Версия модели: {verdict['model_version']}")

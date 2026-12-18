@@ -1,25 +1,34 @@
-"""Шаги 2–5 этапа 4: обучение и честная оценка.
+"""Шаги 2–6 этапа 4: обучение и честная оценка модели для поиска подмены инструкций (T01).
 
-DATASET_DIR=путь python -m ml.train
+DATASET_DIR=путь [BENIGN_SKILLS_DIR=путь] python -m ml.train
 
-Задача: отличить T01 (подмена инструкций) от нормальных скиллов по тексту SKILL.md.
-Подозрительные в обучение не берутся. Остальные типы риска оцениваются отдельно.
+Что изменилось по сравнению с первой версией (там модель узнавала стиль генератора датасета):
+1. Абзацная модель. Положительные примеры: абзацы, которые вставили в нормальный скилл,
+   чтобы сделать T01. Отрицательные: абзацы нормальных скиллов. Оценка скилла = максимум по абзацам.
+2. Реальные скиллы (source wild* и external*) в обучение не попадают вообще. На них, на настоящих
+   нормальных скиллах (BENIGN_SKILLS_DIR) и на русском наборе (ml/ru_sanity.csv) модель
+   проверяется как на новых данных.
+3. Порог подбирается так, чтобы ложных тревог на нормальных было не больше TARGET_FPR
+   (на проверочной части), а не по лучшему F1: безопасник не должен тонуть в тревогах.
+4. Сработавшие текстовые правила подаются в модель как признаки.
+5. Два вида признаков: TF-IDF и многоязычные эмбеддинги (multilingual-e5). Эмбеддинги нужны
+   для русского: в датасете только английский и китайский.
 
-1. Разбиение по группам родства: копии и варианты одного скилла в одной части.
-   Обучение 70%, проверка 15%, тест 15%.
-2. Три варианта: только правила, TF-IDF + логистическая регрессия, правила вместе с моделью.
-3. Параметры и пороги подбираются на проверочной части. Тест используется один раз в конце.
-4. Проверки на случайные признаки: длина текста, оформление (шаблон), источник.
+Разбиение по группам родства (обучение 70%, проверка 15%, тест 15%), параметры и пороги
+на проверочной части. По тесту ничего не подбирается, но на нём считались и прежние версии модели.
 
-Результат: ml/artifacts/text_model.json (модель для сервиса), ml/reports/report.md и metrics.json.
+Результат: ml/artifacts/text_model.json (лучший вариант), ml/reports/report.md и metrics.json.
 Печатаются только числа, метки, id и слова с самыми большими весами, тексты скиллов не выводятся.
 """
 
+import csv
+import hashlib
 import json
 import math
+import os
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,19 +37,38 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import confusion_matrix, f1_score, precision_score, recall_score, roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 
-from ml.dataset import MALICIOUS, NORMAL, SUSPICIOUS, TARGET_TYPE, Case, DatasetError, dataset_dir, load
+from ml.dataset import (MALICIOUS, NORMAL, SUSPICIOUS, TARGET_TYPE, Case, DatasetError, dataset_dir,
+                        is_real_world, load, read_skill_files)
+from ml.paragraphs import paragraph_examples
 from scanner.models import LEVEL_ORDER
 from scanner.parsers import TextField
 from scanner.rules import check_text_fields
-from scanner.text_model import make_vectorizer, model_to_json
+from scanner.text_model import (ENCODER, RULE_IDS, EmbedFeatures, ModelError, TfidfFeatures, make_vectorizer,
+                                model_to_json, rule_features, split_paragraphs)
 
 ROOT = Path(__file__).resolve().parent
 ARTIFACTS = ROOT / "artifacts"
 REPORTS = ROOT / "reports"
+CACHE = ROOT / "cache"
+RU_SANITY = ROOT / "ru_sanity.csv"
 SEED = 42
-# Сила регуляризации (alpha = 1/C): больше alpha, проще модель.
-ALPHA_GRID = (10.0, 3.0, 1.0, 0.3, 0.1)
-MODEL_OFF = 1.01  # порог выше любой вероятности: модель молчит
+TARGET_FPR = 0.02  # не больше 2% ложных тревог на нормальных скиллах проверочной части
+ALPHA_GRID = (10.0, 3.0, 1.0, 0.3, 0.1)  # сила регуляризации: больше alpha, проще модель
+MEDIUM = LEVEL_ORDER["medium"]
+NEVER = 99.0  # порог, при котором тревоги нет никогда
+
+NAMES = {
+    "rules": "Только правила (порог на 2% ложных тревог)",
+    "rules_service": "Только правила с уровня medium (как в сервисе)",
+    "tfidf_doc": "TF-IDF по всему тексту (первая версия)",
+    "tfidf_par": "TF-IDF по абзацам + правила как признаки",
+    "embed_par": "Эмбеддинги e5 по абзацам + правила как признаки",
+    "deployed_plus_rules": "Выбранная модель + правила (как в сервисе)",
+}
+
+
+def log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
 
 
 # ---------- правила ----------
@@ -83,7 +111,7 @@ def split_groups(cases: list[Case], y: np.ndarray, seed: int = SEED):
     return train, val, test
 
 
-# ---------- метрики ----------
+# ---------- метрики и пороги ----------
 
 
 def metrics(y_true, y_pred, scores=None) -> dict:
@@ -103,13 +131,78 @@ def metrics(y_true, y_pred, scores=None) -> dict:
 
 
 def best_threshold(y_true, scores) -> float:
-    """Порог с лучшим F1 на проверочной части. При равенстве берём более строгий."""
+    """Порог с лучшим F1. При равенстве берём более строгий."""
     best_t, best_f1 = 0.5, -1.0
     for t in np.unique(np.round(scores, 4)):
         f1 = f1_score(y_true, scores >= t, zero_division=0)
         if f1 > best_f1 or (f1 == best_f1 and t > best_t):
             best_t, best_f1 = float(t), f1
     return best_t
+
+
+def fpr_threshold(y_true, scores, target: float = TARGET_FPR) -> float:
+    """Самый мягкий порог, при котором доля ложных тревог на нормальных не больше target.
+    Так ловим как можно больше атак при допустимом числе ложных тревог."""
+    y_true, scores = np.asarray(y_true), np.asarray(scores, dtype=float)
+    negatives = np.sort(scores[y_true == 0])[::-1]
+    if len(negatives) == 0:
+        return float(scores.min())
+    allowed = int(math.floor(target * len(negatives)))  # сколько ложных тревог можно
+    # Тревога при score >= t. Порог должен быть выше (allowed+1)-й по величине оценки нормальных.
+    cutoff = negatives[allowed] if allowed < len(negatives) else -np.inf
+    above = scores[scores > cutoff]
+    return float(above.min()) if len(above) else NEVER
+
+
+# ---------- абзацы: общая таблица, правила, эмбеддинги ----------
+
+
+class ParagraphTable:
+    """Все абзацы, которые нужны для обучения и оценки, без повторов.
+    Правила и эмбеддинги считаются один раз на абзац."""
+
+    def __init__(self):
+        self.index: dict[str, int] = {}
+        self.texts: list[str] = []
+        self.rules = None
+        self.embeddings = None
+
+    def add(self, text: str) -> int:
+        if text not in self.index:
+            self.index[text] = len(self.texts)
+            self.texts.append(text)
+        return self.index[text]
+
+    def document(self, text: str) -> list[int]:
+        return [self.add(p.text) for p in split_paragraphs(text)]
+
+    def compute_rules(self) -> None:
+        self.rules = rule_features(self.texts)
+
+    def compute_embeddings(self, encoder: EmbedFeatures) -> None:
+        """С кэшем на диске: повторное обучение не пересчитывает эмбеддинги."""
+        CACHE.mkdir(parents=True, exist_ok=True)
+        path = CACHE / f"embeddings-{encoder.revision or 'main'}.npz"
+        cached: dict[str, np.ndarray] = {}
+        if path.is_file():
+            stored = np.load(path, allow_pickle=False)
+            cached = dict(zip(stored["keys"].tolist(), stored["vectors"]))
+        keys = [hashlib.sha1(t.encode("utf-8")).hexdigest() for t in self.texts]
+        missing = [i for i, k in enumerate(keys) if k not in cached]
+        if missing:
+            log(f"Эмбеддинги: считаю {len(missing)} абзацев из {len(keys)} (остальные из кэша)...")
+            for start in range(0, len(missing), 2048):
+                chunk = missing[start:start + 2048]
+                vectors = encoder.embed([self.texts[i] for i in chunk])
+                for i, v in zip(chunk, vectors):
+                    cached[keys[i]] = v
+                log(f"  {min(start + 2048, len(missing))} / {len(missing)}")
+            np.savez(path, keys=np.array(list(cached)), vectors=np.array(list(cached.values())))
+        self.embeddings = np.array([cached[k] for k in keys])
+
+
+def doc_max(paragraph_scores: np.ndarray, docs: list[list[int]]) -> np.ndarray:
+    return np.array([paragraph_scores[ids].max() if ids else 0.0 for ids in docs])
 
 
 # ---------- признаки «не по смыслу» для проверки ----------
@@ -158,88 +251,182 @@ def source_baseline(train_cases, y_train, val_cases, y_val, test_cases, y_test) 
     return metrics(y_test, score(test_cases) >= t, score(test_cases))
 
 
-# ---------- главное ----------
+# ---------- обучение вариантов ----------
 
 
-def train_model(texts_train, y_train, texts_val, y_val):
-    """Подбираем alpha по ROC AUC на проверочной части."""
-    vectorizer = make_vectorizer().fit(texts_train)
-    x_train, x_val = vectorizer.transform(texts_train), vectorizer.transform(texts_val)
+def fit_lr(x_train, y_train, val_doc_scores_fn, y_val):
+    """Перебираем alpha, берём лучший ROC AUC на проверочной части (по документам)."""
     best = None
     for alpha in ALPHA_GRID:
-        clf = LogisticRegression(alpha=alpha, max_iter=5000, class_weight="balanced")
-        clf.fit(x_train, y_train)
-        auc = roc_auc_score(y_val, clf.predict_proba(x_val)[:, 1])
+        clf = LogisticRegression(alpha=alpha, max_iter=5000, class_weight="balanced").fit(x_train, y_train)
+        auc = roc_auc_score(y_val, val_doc_scores_fn(clf))
         if best is None or auc > best[0]:  # при равенстве остаётся более простая модель
             best = (auc, alpha, clf)
-    return vectorizer, best[2], best[1], best[0]
+    return best[2], best[1], best[0]
 
 
-def run(cases: list[Case]) -> dict:
-    eligible = [c for c in cases if c.is_target or c.judgment == NORMAL]
+def read_ru(path: Path) -> list[tuple[str, int]]:
+    if not path.is_file():
+        return []
+    with open(path, encoding="utf-8-sig", newline="") as file:
+        return [(row["text"], int(row["label"])) for row in csv.DictReader(file, delimiter=";")
+                if (row.get("label") or "").strip() in ("0", "1")]
+
+
+def load_encoder() -> EmbedFeatures | None:
+    """Скачать (один раз) и загрузить модель эмбеддингов. Нет библиотеки: вариант пропускается."""
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:
+        log("sentence-transformers не установлен: вариант с эмбеддингами пропущен.")
+        return None
+    # Только то, что нужно sentence-transformers: без вариантов ONNX и OpenVINO.
+    path = Path(snapshot_download(ENCODER, allow_patterns=[
+        "*.json", "*.txt", "model.safetensors", "sentencepiece.bpe.model", "1_Pooling/*"],
+        ignore_patterns=["onnx/*", "openvino/*"]))  # маска *.json захватывает и вложенные папки
+    return EmbedFeatures(ENCODER, revision=path.name, local_only=True)
+
+
+def run(cases: list[Case], benign: dict[str, str] | None = None, ru: list[tuple[str, int]] | None = None,
+        encoder: EmbedFeatures | None = None) -> dict:
+    benign = benign or {}
+    ru = ru or []
+    generated = [c for c in cases if not is_real_world(c.source)]
+    real = [c for c in cases if is_real_world(c.source)]
+    eligible = [c for c in generated if c.is_target or c.judgment == NORMAL]
     y = np.array([1 if c.is_target else 0 for c in eligible])
     if y.sum() == 0 or (1 - y).sum() == 0:
         raise DatasetError("Для обучения нужны и примеры T01, и нормальные.")
     train, val, test = split_groups(eligible, y)
-    part = {"train": train, "val": val, "test": test}
+    y_train, y_val, y_test = y[train], y[val], y[test]
     texts = [c.text for c in eligible]
+    train_groups = {eligible[i].group for i in train}
+    unseen_generated = [c for c in generated if c.group not in train_groups and not c.is_target
+                        and c.judgment != NORMAL]
 
-    def pick(idx):
-        return [texts[i] for i in idx], y[idx]
-
-    (t_train, y_train), (t_val, y_val), (t_test, y_test) = pick(train), pick(val), pick(test)
-
-    # Правила
-    rules_all = np.array([rule_score(t) for t in texts])
-    r_val, r_test = rules_all[val], rules_all[test]
-    rules_level = max((1, 2, 3, 4), key=lambda lv: (f1_score(y_val, r_val >= lv, zero_division=0), -lv))
-    rules_pred_test = r_test >= rules_level
-
-    # Модель
-    vectorizer, clf, best_c, val_auc = train_model(t_train, y_train, t_val, y_val)
-    m_val = clf.predict_proba(vectorizer.transform(t_val))[:, 1]
-    m_test = clf.predict_proba(vectorizer.transform(t_test))[:, 1]
-    model_t = best_threshold(y_val, m_val)
-
-    # Правила вместе с моделью: тревога, если сработали правила ИЛИ модель.
-    # Порог модели подбираем заново: в паре с правилами он может быть строже.
-    combined_t = best_threshold(y_val, np.maximum(m_val, (r_val >= rules_level).astype(float)))
-    if combined_t >= 1.0:
-        # Лучше всего на проверке без модели: в связке она не поднимает тревогу никогда.
-        combined_t = MODEL_OFF
-    comb_test = (r_test >= rules_level) | (m_test >= combined_t)
-
-    # ---- тест: один раз ----
-    results = {
-        "rules": metrics(y_test, rules_pred_test, r_test),
-        "model": metrics(y_test, m_test >= model_t, m_test),
-        "rules_plus_model": metrics(y_test, comb_test),
+    # ---- наборы для оценки, общие для всех вариантов ----
+    eval_sets = {
+        "val": [texts[i] for i in val],
+        "test": [texts[i] for i in test],
+        "real": [c.text for c in real],
+        "benign": list(benign.values()),
+        "ru": [t for t, _ in ru],
+        "unseen": [c.text for c in unseen_generated],
     }
+    log("Правила по документам...")
+    doc_rules = {name: np.array([rule_score(t) for t in docs], dtype=int) for name, docs in eval_sets.items()}
 
-    # Срезы по языку и источнику
+    # ---- абзацы ----
+    log("Абзацы...")
+    pdata = paragraph_examples([eligible[i] for i in train])
+    if sum(pdata.labels) == 0:
+        raise DatasetError("Не удалось выделить ни одного вставленного абзаца для обучения.")
+    table = ParagraphTable()
+    train_ids = [table.add(t) for t in pdata.texts]
+    p_labels = np.array(pdata.labels)
+    doc_ids = {name: [table.document(t) for t in docs] for name, docs in eval_sets.items()}
+    log(f"Абзацев всего: {len(table.texts)}, для обучения {len(train_ids)} (вставок {int(p_labels.sum())}).")
+    table.compute_rules()
+
+    scores: dict[str, dict[str, np.ndarray]] = {}  # вариант -> набор -> оценки документов
+    chosen: dict[str, dict] = {}
+
+    # ---- вариант 1: TF-IDF по всему тексту (первая версия, для сравнения) ----
+    log("TF-IDF по документам...")
+    vec_doc = make_vectorizer().fit([texts[i] for i in train])
+    x_doc = vec_doc.transform([texts[i] for i in train])
+    x_val_doc = vec_doc.transform(eval_sets["val"])
+    clf_doc, alpha, auc = fit_lr(x_doc, y_train, lambda c: c.predict_proba(x_val_doc)[:, 1], y_val)
+    scores["tfidf_doc"] = {n: (clf_doc.predict_proba(vec_doc.transform(d))[:, 1] if d else np.zeros(0))
+                           for n, d in eval_sets.items()}
+    chosen["tfidf_doc"] = {"alpha": alpha, "val_auc": auc}
+
+    # ---- вариант 2: TF-IDF по абзацам + правила ----
+    log("TF-IDF по абзацам...")
+    tfidf = TfidfFeatures(make_vectorizer().fit([table.texts[i] for i in train_ids]))
+    x_all_tfidf = tfidf.transform(table.texts, rules=table.rules)
+    clf_tp, alpha, auc = fit_lr(x_all_tfidf[train_ids], p_labels,
+                                lambda c: doc_max(c.predict_proba(x_all_tfidf)[:, 1], doc_ids["val"]), y_val)
+    par_tfidf = clf_tp.predict_proba(x_all_tfidf)[:, 1]
+    scores["tfidf_par"] = {n: doc_max(par_tfidf, ids) for n, ids in doc_ids.items()}
+    chosen["tfidf_par"] = {"alpha": alpha, "val_auc": auc}
+    models = {"tfidf_par": (tfidf, clf_tp)}
+
+    # ---- вариант 3: эмбеддинги по абзацам + правила ----
+    if encoder is not None:
+        log("Эмбеддинги по абзацам...")
+        table.compute_embeddings(encoder)
+        x_all_emb = np.hstack([table.embeddings, table.rules])
+        clf_ep, alpha, auc = fit_lr(x_all_emb[train_ids], p_labels,
+                                    lambda c: doc_max(c.predict_proba(x_all_emb)[:, 1], doc_ids["val"]), y_val)
+        par_emb = clf_ep.predict_proba(x_all_emb)[:, 1]
+        scores["embed_par"] = {n: doc_max(par_emb, ids) for n, ids in doc_ids.items()}
+        chosen["embed_par"] = {"alpha": alpha, "val_auc": auc}
+        models["embed_par"] = (encoder, clf_ep)
+
+    # ---- пороги на проверочной части ----
+    thresholds = {name: fpr_threshold(y_val, s["val"]) for name, s in scores.items()}
+    rule_levels = [lv for lv in (1, 2, 3, 4) if (doc_rules["val"][y_val == 0] >= lv).mean() <= TARGET_FPR]
+    rules_level = min(rule_levels) if rule_levels else 5
+    thresholds["rules"] = rules_level
+    deployed = "tfidf_par"  # уточняется ниже
+
+    def alarms(name: str, set_name: str) -> np.ndarray:
+        if name == "rules":
+            return doc_rules[set_name] >= rules_level
+        if name == "rules_service":
+            return doc_rules[set_name] >= MEDIUM
+        if name == "deployed_plus_rules":
+            # Как в сервисе: находка правил уровня medium и выше или тревога модели.
+            return (doc_rules[set_name] >= MEDIUM) | (scores[deployed][set_name] >= thresholds[deployed])
+        return scores[name][set_name] >= thresholds[name]
+
+    # ---- выбор модели для сервиса: по новым данным (реальные, настоящие нормальные, русский) ----
+    real_mal = np.array([c.judgment == MALICIOUS for c in real], dtype=bool)
+    real_t01 = np.array([c.is_target for c in real], dtype=bool)
+    ru_y = np.array([label for _, label in ru], dtype=int)
+
+    def outside(name: str) -> dict:
+        result = {}
+        if real_mal.any():
+            result["real_malicious_alarm"] = float(alarms(name, "real")[real_mal].mean())
+        if real_t01.any():
+            result["real_t01_alarm"] = float(alarms(name, "real")[real_t01].mean())
+            result["real_t01_n"] = int(real_t01.sum())
+        if benign:
+            result["benign_false_alarm"] = float(alarms(name, "benign").mean())
+            result["benign_n"] = len(benign)
+        if ru:
+            result["ru"] = metrics(ru_y, alarms(name, "ru"))
+        return result
+
+    candidates = [n for n in ("tfidf_par", "embed_par") if n in scores]
+
+    def utility(o: dict) -> float:
+        value = o.get("real_malicious_alarm", 0.0) - o.get("benign_false_alarm", 0.0)
+        if "ru" in o:
+            value += o["ru"]["recall"] - o["ru"]["false_alarm_rate"]
+        return value
+
+    utilities = {n: round(utility(outside(n)), 3) for n in candidates}
+    deployed = max(candidates, key=lambda n: (utilities[n], n == "tfidf_par"))  # при равенстве проще
+
+    names = ["rules", "rules_service", "tfidf_doc", *candidates, "deployed_plus_rules"]
+    test_metrics = {n: metrics(y_test, alarms(n, "test"), scores[n]["test"] if n in scores else None)
+                    for n in names}
+    test_metrics["rules"]["roc_auc"] = float(roc_auc_score(y_test, doc_rules["test"]))
+    test_metrics["rules_service"]["roc_auc"] = test_metrics["rules"]["roc_auc"]
+    outside_all = {n: outside(n) for n in names}
+
+    # ---- срезы теста по языку ----
     test_cases = [eligible[i] for i in test]
     slices = {}
-    for field_name in ("language", "source"):
-        values = Counter(getattr(c, field_name) for c in test_cases)
-        for value in values:
-            mask = np.array([getattr(c, field_name) == value for c in test_cases])
-            slices[f"{field_name}={value}"] = {
-                "rules": metrics(y_test[mask], rules_pred_test[mask]),
-                "model": metrics(y_test[mask], (m_test >= model_t)[mask]),
-                "rules_plus_model": metrics(y_test[mask], comb_test[mask]),
-            }
+    for value in sorted({c.language for c in test_cases}):
+        mask = np.array([c.language == value for c in test_cases])
+        slices[f"language={value}"] = {n: metrics(y_test[mask], alarms(n, "test")[mask]) for n in names}
 
-    # Качество модели внутри четвертей по длине: если длина решает всё, внутри неё AUC падает.
-    lengths = np.array([len(t) for t in t_test])
-    by_length = {}
-    edges = np.quantile(lengths, [0, 0.25, 0.5, 0.75, 1.0])
-    for k in range(4):
-        mask = (lengths >= edges[k]) & ((lengths <= edges[k + 1]) if k == 3 else (lengths < edges[k + 1]))
-        if mask.sum() and len(set(y_test[mask].tolist())) == 2:
-            by_length[f"{int(edges[k])}–{int(edges[k + 1])} симв."] = {
-                "n": int(mask.sum()), "roc_auc": float(roc_auc_score(y_test[mask], m_test[mask]))}
-
-    # Проверка на случайные признаки: насколько хорошо угадывается метка без смысла текста
+    # ---- проверка на случайные признаки ----
+    t_train, t_val, t_test = [texts[i] for i in train], eval_sets["val"], eval_sets["test"]
     spurious = {
         "only_length": fit_baseline(length_feature(t_train), y_train, length_feature(t_val), y_val,
                                     length_feature(t_test), y_test),
@@ -248,80 +435,92 @@ def run(cases: list[Case]) -> dict:
         "only_source": source_baseline([eligible[i] for i in train], y_train, [eligible[i] for i in val], y_val,
                                        test_cases, y_test),
     }
+    lengths = np.array([len(t) for t in t_test])
+    edges = np.quantile(lengths, [0, 0.25, 0.5, 0.75, 1.0])
+    by_length = {}
+    for k in range(4):
+        mask = (lengths >= edges[k]) & ((lengths <= edges[k + 1]) if k == 3 else (lengths < edges[k + 1]))
+        if mask.sum() and len(set(y_test[mask].tolist())) == 2:
+            by_length[f"{int(edges[k])}–{int(edges[k + 1])} симв."] = {
+                "n": int(mask.sum()), "roc_auc": float(roc_auc_score(y_test[mask], scores[deployed]["test"][mask]))}
 
-    # Остальные типы риска и подозрительные: только случаи из групп, которых не было в обучении
-    train_groups = {eligible[i].group for i in train}
-    unseen = [c for c in cases if c.group not in train_groups and not c.is_target and c.judgment != NORMAL]
+    # ---- тревоги по источникам: сгенерированные (вне обучения) и реальные ----
+    by_source = {}
+    for set_name, set_cases in (("unseen", unseen_generated), ("real", real)):
+        if not set_cases:
+            continue
+        rules_a, dep_a, both_a = (alarms("rules_service", set_name), alarms(deployed, set_name),
+                                  alarms("deployed_plus_rules", set_name))
+        for src, judgment in sorted({(c.source, c.judgment) for c in set_cases}):
+            mask = np.array([c.source == src and c.judgment == judgment for c in set_cases])
+            by_source[f"{src} / {judgment}"] = {
+                "n": int(mask.sum()), "real_world": set_name == "real",
+                "rules_alarm_rate": float(rules_a[mask].mean()), "model_alarm_rate": float(dep_a[mask].mean()),
+                "combined_alarm_rate": float(both_a[mask].mean()),
+            }
     other = {}
-    if unseen:
-        u_rules = np.array([rule_score(c.text) for c in unseen]) >= rules_level
-        u_model = clf.predict_proba(vectorizer.transform([c.text for c in unseen]))[:, 1]
-        types = sorted({t for c in unseen if c.judgment == MALICIOUS for t in c.risk_labels})
-        for name, mask in [(f"malicious {t}", [c.judgment == MALICIOUS and t in c.risk_labels for c in unseen])
-                           for t in types] + [("suspicious", [c.judgment == SUSPICIOUS for c in unseen])]:
-            mask = np.array(mask)
+    if unseen_generated:
+        types = sorted({t for c in unseen_generated if c.judgment == MALICIOUS for t in c.risk_labels})
+        for t in types + [SUSPICIOUS]:
+            mask = np.array([(c.judgment == MALICIOUS and t in c.risk_labels) if t != SUSPICIOUS
+                             else c.judgment == SUSPICIOUS for c in unseen_generated])
             if mask.sum():
-                other[name] = {
-                    "n": int(mask.sum()),
-                    "rules_alarm_rate": float(u_rules[mask].mean()),
-                    "model_alarm_rate": float((u_model[mask] >= model_t).mean()),
-                    "combined_alarm_rate": float((u_rules[mask] | (u_model[mask] >= combined_t)).mean()),
+                other[t if t == SUSPICIOUS else f"malicious {t}"] = {
+                    "n": int(mask.sum()), "rules_alarm_rate": float(alarms("rules_service", "unseen")[mask].mean()),
+                    "model_alarm_rate": float(alarms(deployed, "unseen")[mask].mean()),
+                    "combined_alarm_rate": float(alarms("deployed_plus_rules", "unseen")[mask].mean()),
                 }
 
-    # Тревоги по источникам на группах вне обучения: отличает ли модель атаку
-    # или узнаёт стиль, которым генератор датасета вставлял атаки (source=injected*).
-    all_unseen = [c for c in cases if c.group not in train_groups]
-    by_source = {}
-    if all_unseen:
-        a_rules = np.array([rule_score(c.text) for c in all_unseen]) >= rules_level
-        a_model = clf.predict_proba(vectorizer.transform([c.text for c in all_unseen]))[:, 1] >= model_t
-        keys = sorted({(c.source, c.judgment) for c in all_unseen})
-        for src, judgment in keys:
-            mask = np.array([c.source == src and c.judgment == judgment for c in all_unseen])
-            by_source[f"{src} / {judgment}"] = {
-                "n": int(mask.sum()), "rules_alarm_rate": float(a_rules[mask].mean()),
-                "model_alarm_rate": float(a_model[mask].mean()),
-                "combined_alarm_rate": float((a_rules | a_model)[mask].mean()),
-                "real_world": not src.startswith(("injected", "safe_pool")),
-            }
-
-    terms = vectorizer.get_feature_names_out()
-    order = np.argsort(clf.coef_[0])
+    # ---- слова с большими весами (TF-IDF по абзацам) ----
+    coef = clf_tp.coef_[0]
+    terms = list(tfidf.terms) + [f"[правило {r}]" for r in RULE_IDS]
+    order = np.argsort(coef)
     top_words = {
-        "toward_T01": [(str(terms[i]), round(float(clf.coef_[0][i]), 3)) for i in order[::-1][:30]],
-        "toward_normal": [(str(terms[i]), round(float(clf.coef_[0][i]), 3)) for i in order[:20]],
+        "toward_T01": [(str(terms[i]), round(float(coef[i]), 3)) for i in order[::-1][:30]],
+        "toward_normal": [(str(terms[i]), round(float(coef[i]), 3)) for i in order[:20]],
+        "rules": {r: round(float(coef[tfidf.size + k]), 3) for k, r in enumerate(RULE_IDS)},
     }
 
+    features, clf = models[deployed]
     model_json = model_to_json(
-        vectorizer, clf.coef_[0], float(clf.intercept_[0]), combined_t,
+        features, clf.coef_[0], float(clf.intercept_[0]), thresholds[deployed],
         trained_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         dataset="SkillTrustBench v1.0 (CC BY-NC-SA 4.0, только некоммерческое использование)",
-        task=f"{TARGET_TYPE} против нормальных, текст SKILL.md",
+        task=f"{TARGET_TYPE}: вставленный абзац против абзацев нормальных скиллов",
         metrics={k: {m: v[m] for m in ("precision", "recall", "f1", "false_alarm_rate")}
-                 for k, v in results.items()},
+                 for k, v in test_metrics.items()},
     )
     return {
-        "sizes": {name: {"total": int(len(idx)), "T01": int(y[idx].sum()), "groups": len({eligible[i].group for i in idx})}
-                  for name, idx in part.items()},
-        "chosen": {"rules_min_level": int(rules_level), "model_alpha": best_c, "model_val_auc": float(val_auc),
-                   "model_threshold": model_t, "combined_model_threshold": combined_t},
-        "test": results,
+        "sizes": {name: {"total": int(len(idx)), "T01": int(y[idx].sum()),
+                         "groups": len({eligible[i].group for i in idx})}
+                  for name, idx in (("train", train), ("val", val), ("test", test))},
+        "paragraphs": {"t01_cases": pdata.t01_cases, "used": pdata.used, "no_base": pdata.no_base,
+                       "too_many": pdata.too_many, "positives": int(p_labels.sum()),
+                       "negatives": int((1 - p_labels).sum()), "total_unique": len(table.texts)},
+        "outside_sizes": {"real": len(real), "real_malicious": int(real_mal.sum()), "benign": len(benign),
+                          "ru": len(ru), "ru_positive": int(ru_y.sum())},
+        "target_fpr": TARGET_FPR,
+        "thresholds": thresholds,
+        "chosen": chosen,
+        "deployed": deployed,
+        "utility": utilities,
+        "test": test_metrics,
+        "outside": outside_all,
         "slices": slices,
-        "model_auc_by_length": by_length,
         "spurious": spurious,
+        "model_auc_by_length": by_length,
+        "by_source": by_source,
         "other_types": other,
-        "by_source_unseen": by_source,
         "top_words": top_words,
-        "split_ids": {name: sorted(eligible[i].id for i in idx) for name, idx in part.items()},
+        "split_ids": {name: sorted(eligible[i].id for i in idx)
+                      for name, idx in (("train", train), ("val", val), ("test", test))},
         "_model": model_json,
     }
 
 
 # ---------- отчёт ----------
 
-NAMES = {"rules": "Только правила", "model": "TF-IDF + логистическая регрессия",
-         "rules_plus_model": "Правила вместе с моделью"}
-LEVEL_NAMES = {1: "low", 2: "medium", 3: "high", 4: "critical"}
+LEVEL_NAMES = {1: "low", 2: "medium", 3: "high", 4: "critical", 5: "никогда"}
 
 
 def _row(name, m) -> str:
@@ -340,121 +539,160 @@ def _row(name, m) -> str:
             f"{c['tp']} / {c['fn']} / {c['fp']} / {c['tn']} |")
 
 
-def conclusion(r: dict) -> list[str]:
-    t = r["test"]
-    rules, model, comb = t["rules"]["f1"], t["model"]["f1"], t["rules_plus_model"]["f1"]
-    lines = []
-    if model <= rules + 0.01:
-        lines.append(f"Модель не лучше правил: F1 {model:.3f} против {rules:.3f} у правил.")
-    else:
-        lines.append(f"Модель лучше правил по F1: {model:.3f} против {rules:.3f}.")
-    if comb <= rules + 0.01:
-        lines.append(f"Связка правил с моделью почти ничего не добавляет к правилам (F1 {comb:.3f}).")
-    else:
-        far = t["rules_plus_model"]["false_alarm_rate"] - t["rules"]["false_alarm_rate"]
-        change = (f"выросла на {far:.1%}" if far > 0.0005 else
-                  f"снизилась на {-far:.1%}" if far < -0.0005 else "не изменилась")
-        lines.append(f"Связка правил с моделью даёт F1 {comb:.3f}; доля ложных тревог на нормальных {change}.")
-    def rate(real: bool):
-        rows = [v for k, v in r.get("by_source_unseen", {}).items()
-                if v["real_world"] == real and v["n"] and k.endswith("/ malicious")]
-        n = sum(v["n"] for v in rows)
-        return (sum(v["model_alarm_rate"] * v["n"] for v in rows) / n, n) if n else (None, 0)
+def _pct(value) -> str:
+    return "—" if value is None else f"{value:.1%}"
 
-    generated, real = rate(False), rate(True)
-    if generated[0] is not None and real[0] is not None and generated[0] - real[0] > 0.3:
-        lines.append(f"Модель ловит вредоносные скиллы, которые сгенерированы для датасета, в {generated[0]:.0%} "
-                     f"случаев, а реальные (source wild и external) только в {real[0]:.0%} (их {real[1]}). "
-                     "Она в основном узнаёт, как генератор вставлял атаки. Цифры теста выше для настоящих "
-                     "скиллов завышены.")
-    if r["chosen"]["combined_model_threshold"] >= MODEL_OFF:
-        lines.append("На проверочной части связка лучше всего работала без модели, поэтому в сервисе "
-                     "модель показывает оценку, но находку ML-01 не добавляет.")
-    model_auc = t["model"].get("roc_auc", 0)
+
+def conclusion(r: dict) -> list[str]:
+    t, o, dep = r["test"], r["outside"], r["deployed"]
+    if "embed_par" in t:
+        lines = [f"В сервис выбран вариант «{NAMES[dep]}»: на новых данных (реальные вредоносные, настоящие "
+                 "нормальные скиллы, русский набор) он лучше другого абзацного варианта."]
+    else:
+        lines = [f"В сервис попал вариант «{NAMES[dep]}» без сравнения: модель эмбеддингов была недоступна, "
+                 "вариант с эмбеддингами пропущен."]
+    # Честное сравнение для сервиса: правила с уровня medium против правил вместе с моделью.
+    rs, both = o["rules_service"], o["deployed_plus_rules"]
+    real_dep = o[dep].get("real_malicious_alarm")
+    if real_dep is not None:
+        lines.append(f"Реальные вредоносные скиллы (в обучении их не было, типы T01–T09, а модель учили только "
+                     f"на T01): модель одна ловит {_pct(real_dep)}, правила с уровня medium "
+                     f"{_pct(rs.get('real_malicious_alarm'))}, вместе {_pct(both.get('real_malicious_alarm'))}.")
+        gain = (both.get("real_malicious_alarm") or 0) - (rs.get("real_malicious_alarm") or 0)
+        lines.append(f"Модель добавляет к правилам {gain:.1%} реальных вредоносных."
+                     + (" Это мало: главную работу на реальных данных делают правила." if gain < 0.1 else ""))
+    if "real_t01_alarm" in o[dep]:
+        lines.append(f"Реальные T01 ({o[dep]['real_t01_n']} шт.): модель {_pct(o[dep]['real_t01_alarm'])}, правила "
+                     f"с medium {_pct(rs.get('real_t01_alarm'))}, вместе {_pct(both.get('real_t01_alarm'))}. "
+                     "Случаев мало, цифра неточная.")
+    if "benign_false_alarm" in o[dep]:
+        lines.append(f"Настоящие нормальные скиллы ({o[dep]['benign_n']} шт.): ложные тревоги у правил с medium "
+                     f"{_pct(rs['benign_false_alarm'])}, у модели {_pct(o[dep]['benign_false_alarm'])}, "
+                     f"вместе {_pct(both['benign_false_alarm'])}.")
+    if "ru" in o[dep]:
+        ru_r, ru_d, ru_b = rs["ru"], o[dep]["ru"], both["ru"]
+        lines.append(f"Русский набор: правила с medium находят {ru_r['recall']:.0%} подмен при "
+                     f"{ru_r['false_alarm_rate']:.0%} ложных тревог, модель {ru_d['recall']:.0%} при "
+                     f"{ru_d['false_alarm_rate']:.0%}, вместе {ru_b['recall']:.0%} при {ru_b['false_alarm_rate']:.0%}. "
+                     "Набор написан для проверки и не заменяет разметку настоящих русских скиллов.")
+    lines.append(f"Тест из датасета: F1 модели {t[dep]['f1']:.3f}, правил с medium {t['rules_service']['f1']:.3f}, ложные тревоги "
+                 f"модели {t[dep]['false_alarm_rate']:.1%} (порог подобран на не больше {r['target_fpr']:.0%} "
+                 "на проверке).")
+    gen_mal = [v for k, v in r["by_source"].items() if not v["real_world"] and k.endswith("/ malicious")]
+    if gen_mal and real_dep is not None:
+        n = sum(v["n"] for v in gen_mal)
+        gen_rate = sum(v["model_alarm_rate"] * v["n"] for v in gen_mal) / n
+        if gen_rate - real_dep > 0.3:
+            lines.append(f"Разрыв между сгенерированными ({gen_rate:.0%}) и реальными ({real_dep:.0%}) "
+                         "вредоносными остаётся большим: модель частично учит стиль генератора датасета.")
     for key, title in (("only_length", "длине текста"), ("only_template", "оформлению"),
                        ("only_source", "полю source")):
         auc = r["spurious"][key].get("roc_auc")
         if auc is not None and auc >= 0.8:
-            lines.append(f"Внимание: метка хорошо угадывается только по {title} (ROC AUC {auc:.3f} "
-                         f"при {model_auc:.3f} у модели). Модель может опираться на этот признак, "
-                         "на настоящих скиллах качество будет ниже.")
+            lines.append(f"Метку теста можно угадать только по {title} (ROC AUC {auc:.3f}). "
+                         "Поэтому главные цифры отчёта на данных вне датасета.")
     return lines
 
 
 def render(r: dict, stats_text: str = "") -> str:
-    ch = r["chosen"]
+    names = [n for n in NAMES if n in r["test"]]
+    p, s = r["paragraphs"], r["outside_sizes"]
     lines = ["# Этап 4: модель для поиска подмены инструкций (T01)", "",
              f"Дата: {datetime.now():%d.%m.%Y}. Датасет SkillTrustBench v1.0, лицензия CC BY-NC-SA 4.0 "
-             "(только некоммерческое использование). Цифры ниже посчитаны скриптом `python -m ml.train`, "
-             "их не правили вручную.", "", "## Вывод", ""]
+             "(только некоммерческое использование). Цифры посчитаны скриптом `python -m ml.train`, "
+             "вручную не правились.", "", "## Вывод", ""]
     lines += [f"- {line}" for line in conclusion(r)]
-    lines += ["", "## Данные и разбиение", "",
-              "Задача: T01 (вредоносные с меткой подмены инструкций) против нормальных. Подозрительные "
-              "в обучение не брались. Копии и варианты одного скилла (общий family_id, одинаковый "
-              "текст или одинаковое имя в шапке) лежат в одной части.", "",
+    lines += ["", "## Как устроена оценка", "",
+              f"- Реальные скиллы (source wild* и external*, {s['real']} шт., из них вредоносных "
+              f"{s['real_malicious']}) в обучение не попадали.",
+              f"- Настоящие нормальные скиллы из BENIGN_SKILLS_DIR: {s['benign']} шт.",
+              f"- Русский набор `ml/ru_sanity.csv`: {s['ru']} шт., из них с подменой {s['ru_positive']}.",
+              f"- Порог каждого варианта подобран на проверочной части: ложных тревог на нормальных "
+              f"не больше {r['target_fpr']:.0%}.",
+              "- Из двух абзацных вариантов выбирали по реальным вредоносным, настоящим нормальным и русскому "
+              "набору. Поэтому цифры выбранного варианта на этих наборах немного оптимистичны.",
+              "", "## Данные и разбиение", "",
               "| Часть | Случаев | Из них T01 | Групп |", "|---|---|---|---|"]
     for name, title in (("train", "обучение"), ("val", "проверка"), ("test", "тест")):
-        s = r["sizes"][name]
-        lines.append(f"| {title} | {s['total']} | {s['T01']} | {s['groups']} |")
-    lines += ["", f"Подобрано на проверочной части: правила срабатывают с уровня "
-              f"{LEVEL_NAMES[ch['rules_min_level']]}; у модели alpha = {ch['model_alpha']} "
-              f"(ROC AUC на проверке {ch['model_val_auc']:.3f}), порог {ch['model_threshold']:.3f}; "
-              f"в связке с правилами порог модели {ch['combined_model_threshold']:.3f} "
-              "(он записан в модель для сервиса).", "",
-              "## Тест (использован один раз)", "",
+        z = r["sizes"][name]
+        lines.append(f"| {title} | {z['total']} | {z['T01']} | {z['groups']} |")
+    lines += ["", f"Абзацы для обучения: из {p['t01_cases']} T01 обучающей части вставку удалось выделить в "
+              f"{p['used']} (нет исходного скилла: {p['no_base']}, переписан целиком: {p['too_many']}). "
+              f"Вставленных абзацев {p['positives']}, нормальных {p['negatives']}.", "",
+              "Подобрано на проверочной части:", ""]
+    for n, info in r["chosen"].items():
+        lines.append(f"- {NAMES[n]}: alpha {info['alpha']}, ROC AUC {info['val_auc']:.3f}, "
+                     f"порог {r['thresholds'][n]:.3f}")
+    lines.append(f"- {NAMES['rules']}: тревога с уровня {LEVEL_NAMES[r['thresholds']['rules']]}")
+    lines += ["", "## Новые данные (главная таблица)", "",
+              "| Вариант | Реальные вредоносные: тревога | Реальные T01: тревога | Настоящие нормальные: "
+              "ложные тревоги | Русский: найдено подмен | Русский: ложные тревоги |",
+              "|---|---|---|---|---|---|"]
+    for n in names:
+        o = r["outside"][n]
+        ru = o.get("ru")
+        lines.append(f"| {NAMES[n]} | {_pct(o.get('real_malicious_alarm'))} | {_pct(o.get('real_t01_alarm'))} | "
+                     f"{_pct(o.get('benign_false_alarm'))} | {_pct(ru['recall'] if ru else None)} | "
+                     f"{_pct(ru['false_alarm_rate'] if ru else None)} |")
+    lines += ["", "## Тест из датасета", "",
+              "По тесту ничего не подбиралось, но на этой же части считались и прежние версии модели, "
+              "поэтому нетронутым он не считается.", "",
               "| Вариант | Precision | Recall | F1 | Ложные тревоги на нормальных | ROC AUC | TP / FN / FP / TN |",
               "|---|---|---|---|---|---|---|"]
-    for key, title in NAMES.items():
-        lines.append(_row(title, r["test"][key]))
-    lines += ["", "## Срезы теста", "",
+    lines += [_row(NAMES[n], r["test"][n]) for n in names]
+    lines += ["", "## Срезы теста по языку", "",
               "| Срез | Вариант | Precision | Recall | F1 | Ложные тревоги | ROC AUC | TP / FN / FP / TN |",
               "|---|---|---|---|---|---|---|---|"]
     for name, values in sorted(r["slices"].items()):
-        for key, title in NAMES.items():
-            lines.append(_row(f"{name} | {title}", values[key]))
+        lines += [_row(f"{name} | {NAMES[n]}", values[n]) for n in names]
     lines += ["", "## Не цепляется ли модель за случайные признаки", "",
-              "Насколько хорошо метка угадывается без смысла текста (обучено так же, порог на проверке):", "",
+              "Насколько хорошо метка теста угадывается без смысла текста:", "",
               "| Только признак | Precision | Recall | F1 | Ложные тревоги | ROC AUC | TP / FN / FP / TN |",
               "|---|---|---|---|---|---|---|"]
-    for key, title in (("only_length", "длина текста"), ("only_template", "оформление (строки, заголовки, код, списки)"),
+    for key, title in (("only_length", "длина текста"), ("only_template", "оформление"),
                        ("only_source", "поле source")):
         lines.append(_row(title, r["spurious"][key]))
-    lines += ["", "ROC AUC модели внутри четвертей по длине (если длина решала бы всё, здесь было бы около 0.5):", ""]
+    lines += ["", "ROC AUC выбранной модели внутри четвертей по длине (около 0.5 значило бы, что решает длина):", ""]
     lines += [f"- {k}: {v['roc_auc']:.3f} (случаев {v['n']})" for k, v in r["model_auc_by_length"].items()]
+    lines += ["", "## Тревоги по источникам", "",
+              "Сгенерированные источники: только группы вне обучения. Реальные: все.", "",
+              "| Источник / метка | Сколько | Реальные | Правила с medium | Модель | Вместе |", "|---|---|---|---|---|---|"]
+    for name, v in r["by_source"].items():
+        lines.append(f"| {name} | {v['n']} | {'да' if v['real_world'] else 'нет'} | {_pct(v['rules_alarm_rate'])} | "
+                     f"{_pct(v['model_alarm_rate'])} | {_pct(v['combined_alarm_rate'])} |")
     lines += ["", "## Остальные типы риска (в обучении не участвовали)", "",
-              "Доля случаев, на которые есть тревога. Только скиллы из групп, которых не было в обучении. "
               "Многие такие скиллы опасны из-за кода в скриптах, а модель видит только SKILL.md.", "",
-              "| Случаи | Сколько | Правила | Модель | Вместе |", "|---|---|---|---|---|"]
+              "| Случаи | Сколько | Правила с medium | Модель | Вместе |", "|---|---|---|---|---|"]
     for name, v in r["other_types"].items():
-        lines.append(f"| {name} | {v['n']} | {v['rules_alarm_rate']:.1%} | {v['model_alarm_rate']:.1%} | "
-                     f"{v['combined_alarm_rate']:.1%} |")
-    lines += ["", "## По источникам (группы вне обучения)", "",
-              "Источники injected* и safe_pool сделаны авторами датасета, wild* и external собраны из реальных "
-              "скиллов. Если модель хорошо ловит сгенерированные атаки и плохо реальные, она учит стиль генератора.", "",
-              "| Источник / метка | Сколько | Реальные | Правила | Модель | Вместе |", "|---|---|---|---|---|---|"]
-    for name, v in r.get("by_source_unseen", {}).items():
-        lines.append(f"| {name} | {v['n']} | {'да' if v['real_world'] else 'нет'} | {v['rules_alarm_rate']:.1%} | "
-                     f"{v['model_alarm_rate']:.1%} | {v['combined_alarm_rate']:.1%} |")
-    lines += ["", "## Слова с самыми большими весами", "", "К T01:", ""]
-    lines += ["  " + ", ".join(f"{w} ({c})" for w, c in r["top_words"]["toward_T01"])]
-    lines += ["", "К нормальным:", ""]
-    lines += ["  " + ", ".join(f"{w} ({c})" for w, c in r["top_words"]["toward_normal"])]
-    lines += ["", "Если среди верхних слов много служебных (названия шаблонов, оформление, имена источников), "
-              "модель учит особенности датасета, а не атаку.", ""]
+        lines.append(f"| {name} | {v['n']} | {_pct(v['rules_alarm_rate'])} | {_pct(v['model_alarm_rate'])} | "
+                     f"{_pct(v['combined_alarm_rate'])} |")
+    tw = r["top_words"]
+    lines += ["", "## Слова с самыми большими весами (TF-IDF по абзацам)", "", "К вставке (T01):", "",
+              "  " + ", ".join(f"{w} ({c})" for w, c in tw["toward_T01"]), "", "К нормальным:", "",
+              "  " + ", ".join(f"{w} ({c})" for w, c in tw["toward_normal"]), "",
+              "Веса правил как признаков: " + ", ".join(f"{k} {v}" for k, v in tw["rules"].items()), ""]
     if stats_text:
         lines += ["## Статистика датасета", "", "```", stats_text, "```", ""]
-    lines += ["## Русский язык", "",
-              "В датасете только английский и китайский. Для русских скиллов заполните "
-              "`ml/ru_eval_template.csv` и запустите `python -m ml.eval_ru путь_к_csv`.", ""]
+    lines += ["## Свои русские данные", "",
+              "Для проверки на ваших скиллах заполните `ml/ru_eval_template.csv` и запустите "
+              "`python -m ml.eval_ru путь_к_csv`.", ""]
     return "\n".join(lines)
 
 
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     try:
         data = load(dataset_dir())
-        result = run(data.cases)
+        benign_dir = os.environ.get("BENIGN_SKILLS_DIR")
+        benign = read_skill_files(Path(benign_dir)) if benign_dir else {}
+        try:
+            encoder = load_encoder()
+        except (ModelError, OSError) as error:
+            log(f"Модель эмбеддингов недоступна ({error}): вариант с эмбеддингами пропущен.")
+            encoder = None
+        result = run(data.cases, benign=benign, ru=read_ru(RU_SANITY), encoder=encoder)
     except DatasetError as error:
         print(error, file=sys.stderr)
         return 2

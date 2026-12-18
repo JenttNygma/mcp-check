@@ -18,10 +18,15 @@ from pathlib import Path
 
 import numpy as np
 
-from ml.train import NAMES, _row, metrics, rule_score
+from ml.train import _row, metrics, rule_score
 from scanner.text_model import ModelError, get_model
 
 MAX_CSV = 20 * 1024 * 1024
+TITLES = {
+    "rules": "Только правила с уровня medium (как в сервисе)",
+    "model": "Только модель",
+    "rules_plus_model": "Правила + модель (как в сервисе)",
+}
 
 
 class EvalError(Exception):
@@ -51,7 +56,7 @@ def evaluate(rows, model, rules_level: int = 2) -> dict:
     y = np.array([label for _, _, label in rows])
     texts = [text for _, text, _ in rows]
     rules = np.array([rule_score(t) for t in texts]) >= rules_level
-    scores = model.scores(texts)
+    scores = model.document_scores(texts)
     return {
         "rules": metrics(y, rules),
         "model": metrics(y, scores >= model.threshold, scores),
@@ -81,7 +86,7 @@ def main(argv=None) -> int:
     print(f"Размеченных примеров: {len(rows)}, из них подмена инструкций: {sum(r[2] for r in rows)}")
     print("| Вариант | Precision | Recall | F1 | Ложные тревоги | ROC AUC | TP / FN / FP / TN |")
     print("|---|---|---|---|---|---|---|")
-    for key, title in NAMES.items():
+    for key, title in TITLES.items():
         print(_row(title, result[key]))
     if len(rows) < 50:
         print("\nПримеров меньше 50: цифры очень неточные, на их основе выводы делать рано.")
