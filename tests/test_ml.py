@@ -310,3 +310,16 @@ def test_cli_shows_model_separately(tmp_path, monkeypatch, capsys):
     cli.main([str(skill)])
     out = capsys.readouterr().out
     assert "Модель (отдельно от правил)" in out and "тревога: да" in out and "ML-01" in out
+
+
+def test_conclusion_warns_when_model_learns_generator_style(trained):
+    _, result = trained
+    fake = json.loads(json.dumps({k: v for k, v in result.items() if k != "_model"}))
+    fake["by_source_unseen"] = {
+        "injected / malicious": {"n": 100, "real_world": False, "rules_alarm_rate": 0.2,
+                                 "model_alarm_rate": 0.95, "combined_alarm_rate": 0.95},
+        "wild / malicious": {"n": 50, "real_world": True, "rules_alarm_rate": 0.2,
+                             "model_alarm_rate": 0.3, "combined_alarm_rate": 0.4},
+    }
+    text = " ".join(train.conclusion(fake))
+    assert "сгенерированы для датасета, в 95%" in text and "только в 30%" in text

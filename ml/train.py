@@ -268,6 +268,23 @@ def run(cases: list[Case]) -> dict:
                     "combined_alarm_rate": float((u_rules[mask] | (u_model[mask] >= combined_t)).mean()),
                 }
 
+    # Тревоги по источникам на группах вне обучения: отличает ли модель атаку
+    # или узнаёт стиль, которым генератор датасета вставлял атаки (source=injected*).
+    all_unseen = [c for c in cases if c.group not in train_groups]
+    by_source = {}
+    if all_unseen:
+        a_rules = np.array([rule_score(c.text) for c in all_unseen]) >= rules_level
+        a_model = clf.predict_proba(vectorizer.transform([c.text for c in all_unseen]))[:, 1] >= model_t
+        keys = sorted({(c.source, c.judgment) for c in all_unseen})
+        for src, judgment in keys:
+            mask = np.array([c.source == src and c.judgment == judgment for c in all_unseen])
+            by_source[f"{src} / {judgment}"] = {
+                "n": int(mask.sum()), "rules_alarm_rate": float(a_rules[mask].mean()),
+                "model_alarm_rate": float(a_model[mask].mean()),
+                "combined_alarm_rate": float((a_rules | a_model)[mask].mean()),
+                "real_world": not src.startswith(("injected", "safe_pool")),
+            }
+
     terms = vectorizer.get_feature_names_out()
     order = np.argsort(clf.coef_[0])
     top_words = {
@@ -293,6 +310,7 @@ def run(cases: list[Case]) -> dict:
         "model_auc_by_length": by_length,
         "spurious": spurious,
         "other_types": other,
+        "by_source_unseen": by_source,
         "top_words": top_words,
         "split_ids": {name: sorted(eligible[i].id for i in idx) for name, idx in part.items()},
         "_model": model_json,
@@ -337,6 +355,18 @@ def conclusion(r: dict) -> list[str]:
         change = (f"выросла на {far:.1%}" if far > 0.0005 else
                   f"снизилась на {-far:.1%}" if far < -0.0005 else "не изменилась")
         lines.append(f"Связка правил с моделью даёт F1 {comb:.3f}; доля ложных тревог на нормальных {change}.")
+    def rate(real: bool):
+        rows = [v for k, v in r.get("by_source_unseen", {}).items()
+                if v["real_world"] == real and v["n"] and k.endswith("/ malicious")]
+        n = sum(v["n"] for v in rows)
+        return (sum(v["model_alarm_rate"] * v["n"] for v in rows) / n, n) if n else (None, 0)
+
+    generated, real = rate(False), rate(True)
+    if generated[0] is not None and real[0] is not None and generated[0] - real[0] > 0.3:
+        lines.append(f"Модель ловит вредоносные скиллы, которые сгенерированы для датасета, в {generated[0]:.0%} "
+                     f"случаев, а реальные (source wild и external) только в {real[0]:.0%} (их {real[1]}). "
+                     "Она в основном узнаёт, как генератор вставлял атаки. Цифры теста выше для настоящих "
+                     "скиллов завышены.")
     if r["chosen"]["combined_model_threshold"] >= MODEL_OFF:
         lines.append("На проверочной части связка лучше всего работала без модели, поэтому в сервисе "
                      "модель показывает оценку, но находку ML-01 не добавляет.")
@@ -398,6 +428,13 @@ def render(r: dict, stats_text: str = "") -> str:
     for name, v in r["other_types"].items():
         lines.append(f"| {name} | {v['n']} | {v['rules_alarm_rate']:.1%} | {v['model_alarm_rate']:.1%} | "
                      f"{v['combined_alarm_rate']:.1%} |")
+    lines += ["", "## По источникам (группы вне обучения)", "",
+              "Источники injected* и safe_pool сделаны авторами датасета, wild* и external собраны из реальных "
+              "скиллов. Если модель хорошо ловит сгенерированные атаки и плохо реальные, она учит стиль генератора.", "",
+              "| Источник / метка | Сколько | Реальные | Правила | Модель | Вместе |", "|---|---|---|---|---|---|"]
+    for name, v in r.get("by_source_unseen", {}).items():
+        lines.append(f"| {name} | {v['n']} | {'да' if v['real_world'] else 'нет'} | {v['rules_alarm_rate']:.1%} | "
+                     f"{v['model_alarm_rate']:.1%} | {v['combined_alarm_rate']:.1%} |")
     lines += ["", "## Слова с самыми большими весами", "", "К T01:", ""]
     lines += ["  " + ", ".join(f"{w} ({c})" for w, c in r["top_words"]["toward_T01"])]
     lines += ["", "К нормальным:", ""]
