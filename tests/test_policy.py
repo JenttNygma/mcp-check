@@ -14,7 +14,7 @@ def test_policy_loads():
 
 def test_every_rule_has_one_or_two_controls_and_empty_reference():
     controls = load_controls()
-    assert set(controls) == set(RULES)
+    assert set(controls) == set(RULES) | {"ML-01"}  # ML-01: находка модели (этап 4)
     for rule_id, item in controls.items():
         assert item.threat.strip(), rule_id
         assert 1 <= len(item.controls) <= 2, rule_id

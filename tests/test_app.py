@@ -72,3 +72,17 @@ def test_check_this_computer_button(db_file, tmp_path, monkeypatch):
     conn = db.connect(db_file)
     assert len(service.list_entries(conn)) == 5
     conn.close()
+
+
+def test_model_verdict_is_shown_separately(db_file, tmp_path, monkeypatch):
+    from tests.test_ml import SKILL_QUIET, tiny_model
+
+    monkeypatch.setenv("MCP_CHECK_MODEL", str(tiny_model(tmp_path / "m.json")))
+    conn = db.connect(db_file)
+    for result in scan(SKILL_QUIET.encode(), "SKILL.md"):
+        service.submit(conn, result, load_policy(), load_controls(), date.today())
+    conn.close()
+    at = open_page("Реестр")
+    labels = {m.label: m.value for m in at.metric}
+    assert labels["Тревога модели"] == "да"
+    assert any("секретслово" in t.value for t in at.text)

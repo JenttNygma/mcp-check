@@ -190,6 +190,7 @@ def submit(conn: sqlite3.Connection, result: ScanResult, policy: Policy,
         "missing": 0,
         "parts_json": json.dumps(parts, ensure_ascii=False),
         "changes_json": json.dumps(changes, ensure_ascii=False),
+        "model_json": result.model.model_dump_json() if result.model else None,
     }
     if decision.decision_type == BY_REPEAT:
         prev = decision.based_on

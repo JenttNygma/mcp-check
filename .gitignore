@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 *.db
 data/
+# Модель обучена на данных с лицензией CC BY-NC-SA: в репозиторий не кладём
+ml/artifacts/

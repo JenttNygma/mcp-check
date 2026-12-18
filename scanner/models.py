@@ -89,6 +89,21 @@ class Part(BaseModel):
         return safe_fragment(value, limit=300)
 
 
+class ModelVerdict(BaseModel):
+    """Оценка модели (этап 4). Показывается отдельно от находок правил."""
+
+    score: float  # 0..1
+    threshold: float
+    alarm: bool
+    words: list[str] = Field(default_factory=list)  # что сильнее всего подняло оценку
+    model_version: str
+
+    @field_validator("words")
+    @classmethod
+    def _clean_words(cls, value: list[str]) -> list[str]:
+        return [safe_fragment(w, limit=60) for w in value]
+
+
 class ScanResult(BaseModel):
     kind: ObjectKind
     name: str
@@ -101,6 +116,7 @@ class ScanResult(BaseModel):
     notes: list[str] = Field(default_factory=list)  # предупреждения о границах проверки
     # Части объекта: инструменты, поля сервера, описание скилла. Ключ: подпись части.
     parts: dict[str, Part] = Field(default_factory=dict)
+    model: ModelVerdict | None = None  # оценка модели, только для скиллов
 
     @field_validator("name")
     @classmethod

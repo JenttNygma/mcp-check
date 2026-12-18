@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS entries (
     missing INTEGER NOT NULL DEFAULT 0,     -- 1: сборщик больше не находит объект
     parts_json TEXT NOT NULL DEFAULT '{}',  -- хеши частей и замаскированные описания текущей версии
     decided_parts_json TEXT,                -- то же для версии, по которой принято решение
-    changes_json TEXT NOT NULL DEFAULT '[]' -- что изменилось относительно решённой версии
+    changes_json TEXT NOT NULL DEFAULT '[]', -- что изменилось относительно решённой версии
+    model_json TEXT                         -- этап 4: оценка модели для скилла
 );
 
 CREATE INDEX IF NOT EXISTS entries_fingerprint ON entries (kind, fingerprint);
@@ -137,6 +138,7 @@ NEW_ENTRY_COLUMNS = {
     "parts_json": "TEXT NOT NULL DEFAULT '{}'",
     "decided_parts_json": "TEXT",
     "changes_json": "TEXT NOT NULL DEFAULT '[]'",
+    "model_json": "TEXT",
 }
 
 

@@ -43,6 +43,13 @@ def print_text_report(results) -> None:
             print(f"    Фрагмент: {f.fragment}")
             print(f"    Почему опасно: {f.explanation}")
             print(f"    Что сделать: {f.recommendation}")
+        if r.model is not None:
+            m = r.model
+            print()
+            print(f"  Модель (отдельно от правил): оценка {m.score:.2f}, порог {m.threshold:.2f}, "
+                  f"тревога: {'да' if m.alarm else 'нет'}")
+            if m.words:
+                print(f"    Сильнее всего повлияли: {', '.join(m.words)}")
         for note in r.notes:
             print()
             print(f"  Важно: {note}")

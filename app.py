@@ -147,6 +147,18 @@ def show_entry(entry_id: int, outcome_text: str | None = None) -> None:
             for c in changes
         ]), hide_index=True, width="stretch")
 
+    if entry["model_json"]:
+        verdict = json.loads(entry["model_json"])
+        st.markdown("**Модель** (отдельно от правил, может только поднять уровень до medium)")
+        cols = st.columns(3)
+        cols[0].metric("Оценка модели", f"{verdict['score']:.2f}")
+        cols[1].metric("Порог тревоги", f"{verdict['threshold']:.2f}")
+        cols[2].metric("Тревога модели", "да" if verdict["alarm"] else "нет")
+        if verdict["words"]:
+            st.text("Сильнее всего на оценку повлияли: " + ", ".join(verdict["words"]))
+        st.text(f"Версия модели: {verdict['model_version']}")
+        st.caption("Модель видит только текст SKILL.md и может ошибаться.")
+
     if findings:
         st.dataframe(findings_table(findings), hide_index=True, width="stretch")
     else:
