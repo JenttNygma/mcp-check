@@ -12,6 +12,7 @@ from scanner.masking import safe_fragment
 RULES_VERSION = "1.0"
 
 NO_PROBLEMS_TEXT = "Проблем не найдено"
+SOURCE_FILE_LIMIT = 500
 
 
 class Severity(str, Enum):
@@ -73,6 +74,21 @@ class Identity(BaseModel):
         return None if value is None else safe_fragment(value, limit=200)
 
 
+class Part(BaseModel):
+    """Отдельная часть объекта для контроля изменений (этап 3).
+
+    hash: SHA-256 содержимого части; text: короткий замаскированный текст,
+    например описание инструмента. Исходный текст целиком не храним."""
+
+    hash: str
+    text: str = ""
+
+    @field_validator("text")
+    @classmethod
+    def _mask_text(cls, value: str) -> str:
+        return safe_fragment(value, limit=300)
+
+
 class ScanResult(BaseModel):
     kind: ObjectKind
     name: str
@@ -83,11 +99,19 @@ class ScanResult(BaseModel):
     rules_version: str = RULES_VERSION
     findings: list[Finding] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)  # предупреждения о границах проверки
+    # Части объекта: инструменты, поля сервера, описание скилла. Ключ: подпись части.
+    parts: dict[str, Part] = Field(default_factory=dict)
 
-    @field_validator("name", "source_file")
+    @field_validator("name")
     @classmethod
     def _clean_name(cls, value: str) -> str:
         return safe_fragment(value, limit=200)
+
+    # Путь входит в ключ места в реестре (этап 3), поэтому лимит больше.
+    @field_validator("source_file")
+    @classmethod
+    def _clean_source_file(cls, value: str) -> str:
+        return safe_fragment(value, limit=SOURCE_FILE_LIMIT)
 
     @computed_field
     @property

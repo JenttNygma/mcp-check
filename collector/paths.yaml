@@ -1,0 +1,117 @@
+# Где сборщик ищет настройки MCP и скиллы.
+# Пути сверены с документацией 18.12.2026 (ссылка в поле doc у каждой записи).
+# verified: false значит, что точного пути в документации нет и он взят из соглашений программы.
+#
+# Подстановки в путях:
+#   {home}         домашняя папка
+#   {appdata}      Windows: %APPDATA% (обычно C:\Users\<имя>\AppData\Roaming)
+#   {xdg_config}   Linux: $XDG_CONFIG_HOME, если не задана, то ~/.config
+#   {claude_dir}   $CLAUDE_CONFIG_DIR, если не задана, то ~/.claude
+#   {claude_json}  $CLAUDE_CONFIG_DIR/.claude.json, если не задана, то ~/.claude.json
+#   {copilot_home} $COPILOT_HOME, если не задана, то ~/.copilot
+# Звёздочка * заменяет одну папку (например профили VS Code).
+#
+# format:
+#   mcp_json     JSON с разделом mcpServers или servers; берётся только этот раздел
+#   claude_json  ~/.claude.json; берутся только mcpServers и projects.<папка>.mcpServers
+#   skills_dir   папка скиллов: <папка>/<скилл>/SKILL.md
+# Комментарии // и /* */ в JSON допускаются (VS Code их разрешает).
+
+global:
+  - program: Claude Code
+    what: MCP-серверы областей user и local
+    format: claude_json
+    all: ["{claude_json}"]
+    doc: https://code.claude.com/docs/en/mcp
+    verified: true
+
+  - program: Claude Code
+    what: MCP-серверы, заданные администратором (managed-mcp.json)
+    format: mcp_json
+    windows: ['C:\Program Files\ClaudeCode\managed-mcp.json']
+    macos: ["/Library/Application Support/ClaudeCode/managed-mcp.json"]
+    linux: ["/etc/claude-code/managed-mcp.json"]
+    doc: https://code.claude.com/docs/en/mcp
+    verified: true
+
+  - program: Claude Code
+    what: личные скиллы
+    format: skills_dir
+    all: ["{claude_dir}/skills"]
+    doc: https://code.claude.com/docs/en/skills
+    verified: true
+
+  - program: Claude Code
+    what: скиллы, заданные администратором
+    format: skills_dir
+    # В документации пример только для Linux. Для Windows и macOS взята та же папка,
+    # где лежит managed-mcp.json.
+    windows: ['C:\Program Files\ClaudeCode\.claude\skills']
+    macos: ["/Library/Application Support/ClaudeCode/.claude/skills"]
+    linux: ["/etc/claude-code/.claude/skills"]
+    doc: https://code.claude.com/docs/en/skills
+    verified: false
+
+  - program: Claude Desktop
+    what: claude_desktop_config.json
+    format: mcp_json
+    windows: ["{appdata}/Claude/claude_desktop_config.json"]
+    macos: ["{home}/Library/Application Support/Claude/claude_desktop_config.json"]
+    linux: ["{xdg_config}/Claude/claude_desktop_config.json"]
+    doc: https://modelcontextprotocol.io/quickstart/user
+    verified: true
+
+  - program: Cursor
+    what: общие настройки MCP
+    format: mcp_json
+    all: ["{home}/.cursor/mcp.json"]
+    # Сайт документации Cursor при проверке перенаправлял на другой домен.
+    # Путь взят из документации VS Code (раздел об автопоиске серверов Cursor).
+    doc: https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+    verified: true
+
+  - program: VS Code
+    what: общие настройки MCP Copilot (mcp-config.json)
+    format: mcp_json
+    all: ["{copilot_home}/mcp-config.json"]
+    doc: https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+    verified: true
+
+  - program: VS Code
+    what: mcp.json профиля пользователя
+    format: mcp_json
+    # В документации путь не указан (только команда «MCP: Open User Configuration»).
+    # Это стандартная папка пользовательских данных VS Code и папки его профилей.
+    windows: ["{appdata}/Code/User/mcp.json", "{appdata}/Code/User/profiles/*/mcp.json"]
+    macos: ["{home}/Library/Application Support/Code/User/mcp.json",
+            "{home}/Library/Application Support/Code/User/profiles/*/mcp.json"]
+    linux: ["{xdg_config}/Code/User/mcp.json", "{xdg_config}/Code/User/profiles/*/mcp.json"]
+    doc: https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+    verified: false
+
+# Папки проектов. Весь диск сборщик не обходит: впишите сюда свои проекты.
+# Пример для Windows: - 'C:\Users\имя\Projects\my-app'
+projects: []
+
+# Что искать внутри каждой папки проекта.
+project_files:
+  - program: Claude Code
+    what: .mcp.json проекта (его же читает VS Code)
+    format: mcp_json
+    path: .mcp.json
+    doc: https://code.claude.com/docs/en/mcp
+  - program: Claude Code
+    what: скиллы проекта
+    format: skills_dir
+    path: .claude/skills
+    doc: https://code.claude.com/docs/en/skills
+  - program: Cursor
+    what: настройки MCP проекта
+    format: mcp_json
+    path: .cursor/mcp.json
+    doc: https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+  - program: VS Code
+    what: настройки MCP рабочей папки
+    format: mcp_json
+    path: .vscode/mcp.json
+    doc: https://code.visualstudio.com/docs/agents/reference/mcp-configuration

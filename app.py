@@ -14,6 +14,9 @@ from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
 
+from collector.paths import PathsError
+from collector.run import run_pass
+from collector.sources import ComputerSource
 from registry import db, service
 from registry.policy import (
     IMPORTANCE,
@@ -125,9 +128,24 @@ def show_entry(entry_id: int, outcome_text: str | None = None) -> None:
         st.text(outcome_text)
     st.text("Почему такая рекомендация: " + entry["recommendation_reason"])
 
+    if entry["program"]:
+        st.text(f"Где найден: компьютер {entry['origin']}, программа {entry['program']}")
+        st.text(f"Файл: {entry['source_file']}")
+        st.text(f"Впервые: {entry['first_seen'][:16].replace('T', ' ')}    "
+                f"Последний раз: {entry['last_seen'][:16].replace('T', ' ')}")
+        if entry["missing"]:
+            st.warning("Не найден: при последнем проходе сборщика объекта на этом месте не было.")
     if entry["source"]:
         st.text(f"Источник: {entry['source']}    Версия: {entry['version'] or 'не закреплена'}")
     st.text(f"SHA-256 файла: {entry['file_sha256']}")
+
+    changes = service.changes_of(entry)
+    if changes:
+        st.markdown("**Что изменилось** (по сравнению с версией, по которой принято решение)")
+        st.dataframe(pd.DataFrame([
+            {"Часть": c["part"], "Изменение": c["change"], "Было": c["old"], "Стало": c["new"]}
+            for c in changes
+        ]), hide_index=True, width="stretch")
 
     if findings:
         st.dataframe(findings_table(findings), hide_index=True, width="stretch")
@@ -201,6 +219,8 @@ def page_registry() -> None:
     cols[1].metric("Советовал запретить, человек разрешил", s["advised_deny_but_allowed"])
     st.caption(f"Сервис был не уверен: {s['unsure']}")
 
+    collector_block()
+
     st.subheader("Объекты")
     left, right = st.columns(2)
     statuses = left.multiselect("Статус", STATUSES, placeholder="все статусы")
@@ -222,6 +242,12 @@ def page_registry() -> None:
                 "Дата решения": (r["decided_at"] or "")[:10],
                 "Как решено": r["decision_type"] or "",
                 "Рекомендация": r["recommendation"],
+                "Компьютер": r["origin"],
+                "Программа": r["program"] or "",
+                "Файл": r["source_file"],
+                "Найден": "нет" if r["missing"] else "да",
+                "Впервые": (r["first_seen"] or "")[:10],
+                "Последний раз": (r["last_seen"] or "")[:10],
             }
             for r in rows
         ])
@@ -258,6 +284,39 @@ def page_registry() -> None:
         ]), hide_index=True, width="stretch")
         with st.expander("Открыть запись и принять решение"):
             show_entry(entry_id)
+
+
+def collector_block() -> None:
+    st.subheader("Сборщик на этом компьютере")
+    st.caption("Читает настройки Claude Code, Claude Desktop, Cursor и VS Code по collector/paths.yaml. "
+               "Только чтение: ничего не запускает и не отправляет в сеть.")
+    if st.button("Проверить этот компьютер"):
+        try:
+            source = ComputerSource()
+        except PathsError as error:
+            st.error("Не удалось прочитать collector/paths.yaml.")
+            st.text(str(error))
+            return
+        with st.spinner("Идёт проход..."):
+            report = run_pass(conn, source, policy, controls, today)
+        st.success(f"Проход №{report.run_id}: новых {report.new}, изменилось {report.changed}, "
+                   f"без изменений {report.unchanged}, больше не найдено {report.missing}, "
+                   f"ошибок {len(report.problems)}.")
+
+    last = conn.execute("SELECT * FROM collector_runs ORDER BY id DESC LIMIT 1").fetchone()
+    if last is None:
+        st.text("Проходов ещё не было.")
+        return
+    st.text(f"Последний проход №{last['id']}: {last['finished_at'][:16].replace('T', ' ')} (UTC), "
+            f"источник: {last['source']}, компьютер: {last['hosts'] or '-'}, прочитано: {last['files']}, "
+            f"новых {last['new']}, изменилось {last['changed']}, не найдено {last['missing']}, "
+            f"ошибок {last['errors']}")
+    errors = conn.execute("SELECT * FROM collector_errors WHERE run_id = ?", (last["id"],)).fetchall()
+    if errors:
+        with st.expander(f"Файлы, которые не прочитались ({len(errors)})"):
+            st.dataframe(pd.DataFrame([
+                {"Программа": e["program"], "Файл": e["path"], "Ошибка": e["message"]} for e in errors
+            ]), hide_index=True, width="stretch")
 
 
 # =====================================================================

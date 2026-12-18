@@ -3,6 +3,7 @@
 import hashlib
 from datetime import datetime, timezone
 
+from scanner.changes import canonical_hash, server_parts, skill_parts, tool_list_parts
 from scanner.identity import file_identity, server_identity
 from scanner.models import LEVEL_ORDER, Finding, ObjectKind, ScanResult
 from scanner.parsers import ParsedConfig, ParsedSkill, ParsedToolList, parse
@@ -36,7 +37,7 @@ def scan(content: bytes, filename: str) -> list[ScanResult]:
         return [
             ScanResult(kind=ObjectKind.mcp_server, name=server.name,
                        findings=_sorted(check_server(server)),
-                       identity=server_identity(server), **common)
+                       identity=server_identity(server), parts=server_parts(server), **common)
             for server in parsed.servers
         ]
 
@@ -44,13 +45,16 @@ def scan(content: bytes, filename: str) -> list[ScanResult]:
         notes = [ANNOTATIONS_NOTE]
         if parsed.tool_count == 0:
             notes.append(EMPTY_TOOLS_NOTE)
+        # Отпечаток по содержимому JSON: порядок ключей и пробелы не важны.
         return [ScanResult(kind=ObjectKind.tool_list, name=parsed.name,
                            findings=_sorted(check_text_fields(parsed.fields)), notes=notes,
-                           identity=file_identity(sha256), **common)]
+                           identity=file_identity(canonical_hash(parsed.tools)),
+                           parts=tool_list_parts(parsed.tools), **common)]
 
     if isinstance(parsed, ParsedSkill):
         return [ScanResult(kind=ObjectKind.skill, name=parsed.name,
                            findings=_sorted(check_text_fields(parsed.fields)), notes=[SKILL_NOTE],
-                           identity=file_identity(sha256), **common)]
+                           identity=file_identity(sha256),
+                           parts=skill_parts(parsed.description, parsed.body), **common)]
 
     raise TypeError("Неизвестный результат разбора")  # сюда попасть не должны

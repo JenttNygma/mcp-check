@@ -34,6 +34,7 @@ from registry.policy import (
     propose_risk_level,
     recommend,
 )
+from scanner.changes import describe_changes, diff_parts
 from scanner.models import LEVEL_ORDER, ScanResult
 
 MANUAL_ORIGIN = "ручная загрузка"
@@ -43,9 +44,19 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def location_key(origin: str, source_file: str, kind: str, name: str) -> str:
-    """Где найден объект. На этапе 3 сюда войдут компьютер, программа и путь."""
-    return json.dumps([origin, source_file, kind, name], ensure_ascii=False)
+def location_key(origin: str, source_file: str, kind: str, name: str, program: str | None = None) -> str:
+    """Где найден объект.
+
+    Ручная загрузка: файл, вид и имя (как на этапе 2).
+    Сборщик: компьютер, программа, путь к файлу, вид и имя сервера. Так одинаковые
+    имена на разных компьютерах или в разных программах не смешиваются."""
+    if program is None:
+        return json.dumps([origin, source_file, kind, name], ensure_ascii=False)
+    return json.dumps([origin, program, source_file, kind, name], ensure_ascii=False)
+
+
+def _parts_dict(result: ScanResult) -> dict:
+    return {key: part.model_dump() for key, part in result.parts.items()}
 
 
 def _history(conn, entry_id: int, event: str, **values) -> None:
@@ -121,21 +132,36 @@ class SubmitOutcome:
 
 def submit(conn: sqlite3.Connection, result: ScanResult, policy: Policy,
            controls: dict[str, RuleControls], today: date,
-           origin: str = MANUAL_ORIGIN) -> SubmitOutcome:
-    """Принять результат проверки в реестр и применить таблицу автоматических решений."""
+           origin: str = MANUAL_ORIGIN, program: str | None = None) -> SubmitOutcome:
+    """Принять результат проверки в реестр и применить таблицу автоматических решений.
+
+    origin и program задаёт сборщик (этап 3): имя компьютера и программа.
+    """
     if result.identity is None:
         raise ValueError("У результата нет отпечатка")
     expire_overdue(conn, today)
     now = now_iso()
-    key = location_key(origin, result.source_file, result.kind.value, result.name)
+    key = location_key(origin, result.source_file, result.kind.value, result.name, program)
     existing = conn.execute("SELECT * FROM entries WHERE location_key = ?", (key,)).fetchone()
+    parts = _parts_dict(result)
 
     # Тот же объект в том же месте и ничего не поменялось: только отмечаем, что видели.
+    # Новой записи, нового риска и строки истории не появляется.
     if (existing is not None and existing["fingerprint"] == result.identity.fingerprint
             and existing["rules_version"] == result.rules_version):
-        db.update(conn, "entries", existing["id"], {"last_seen": now})
+        db.update(conn, "entries", existing["id"], {"last_seen": now, "missing": 0})
+        if existing["missing"]:
+            _history(conn, existing["id"], "снова найден", decided_by="сервис",
+                     comment="Сборщик снова нашёл объект на прежнем месте.")
         conn.commit()
         return SubmitOutcome(existing["id"], "без изменений", existing["status"], "Объект не изменился.")
+
+    # Контроль изменений: сравниваем с версией, по которой принято решение,
+    # а если решения ещё нет, с предыдущей версией.
+    changes = []
+    if existing is not None:
+        base = existing["decided_parts_json"] or existing["parts_json"] or "{}"
+        changes = diff_parts(json.loads(base), parts)
 
     previous = find_previous_allow(conn, result, exclude_id=existing["id"] if existing else None)
     had_decision = existing is not None and existing["decided_at"] is not None
@@ -161,6 +187,9 @@ def submit(conn: sqlite3.Connection, result: ScanResult, policy: Policy,
         "recommendation": rec,
         "recommendation_reason": rec_reason,
         "last_seen": now,
+        "missing": 0,
+        "parts_json": json.dumps(parts, ensure_ascii=False),
+        "changes_json": json.dumps(changes, ensure_ascii=False),
     }
     if decision.decision_type == BY_REPEAT:
         prev = decision.based_on
@@ -171,11 +200,12 @@ def submit(conn: sqlite3.Connection, result: ScanResult, policy: Policy,
             "decided_by": prev.decided_by,
             "decision_type": BY_REPEAT,
             "decided_fingerprint": result.identity.fingerprint,
+            "decided_parts_json": values["parts_json"],
             "comment": decision.reason,
         })
 
     if existing is None:
-        values.update({"location_key": key, "origin": origin, "first_seen": now})
+        values.update({"location_key": key, "origin": origin, "program": program, "first_seen": now})
         entry_id = db.insert(conn, "entries", values)
         action = "новый"
     else:
@@ -189,7 +219,7 @@ def submit(conn: sqlite3.Connection, result: ScanResult, policy: Policy,
         decision_type=decision.decision_type,
         owner=values.get("owner"),
         valid_until=values.get("valid_until"),
-        comment=decision.reason,
+        comment=decision.reason if action == "новый" else f"{decision.reason} {describe_changes(changes)}",
         recommendation=rec,
         based_on_entry_id=decision.based_on.entry_id if decision.based_on else None,
     )
@@ -197,6 +227,37 @@ def submit(conn: sqlite3.Connection, result: ScanResult, policy: Policy,
         upsert_risk_draft(conn, entry_id, result, policy, controls)
     conn.commit()
     return SubmitOutcome(entry_id, action, decision.status, decision.reason)
+
+
+# ---------- сборщик: пропавшие объекты ----------
+
+
+def mark_missing(conn: sqlite3.Connection, host: str, seen_ids: set[int],
+                 unreadable_paths: list[str]) -> int:
+    """Объекты этого компьютера, которых сборщик в этот раз не нашёл, отмечаем «не найден».
+
+    Запись и историю не удаляем. Объекты из файлов, которые не прочитались,
+    не трогаем: мы не знаем, есть они там или нет."""
+    rows = conn.execute(
+        "SELECT id, source_file FROM entries WHERE origin = ? AND program IS NOT NULL AND missing = 0",
+        (host,),
+    ).fetchall()
+    count = 0
+    for row in rows:
+        if row["id"] in seen_ids:
+            continue
+        if any(row["source_file"].startswith(path) for path in unreadable_paths):
+            continue
+        db.update(conn, "entries", row["id"], {"missing": 1})
+        _history(conn, row["id"], "не найден", decided_by="сервис",
+                 comment="При проходе сборщика объекта на прежнем месте не оказалось.")
+        count += 1
+    conn.commit()
+    return count
+
+
+def changes_of(entry) -> list[dict]:
+    return json.loads(entry["changes_json"] or "[]")
 
 
 # ---------- решение человека ----------
@@ -239,6 +300,8 @@ def decide(conn: sqlite3.Connection, entry_id: int, allow: bool, owner: str, dec
         "decided_by": decided_by.strip(),
         "decision_type": BY_HUMAN,
         "decided_fingerprint": entry["fingerprint"],
+        "decided_parts_json": entry["parts_json"],  # по этой версии потом сравниваем изменения
+        "changes_json": "[]",
         "comment": comment.strip(),
     }
     db.update(conn, "entries", entry_id, values)
@@ -295,6 +358,8 @@ CSV_COLUMNS = [
     ("decided_by", "Кто решил"), ("decision_type", "Как решено"), ("recommendation", "Рекомендация"),
     ("source", "Источник"), ("version", "Версия"), ("fingerprint", "Отпечаток"),
     ("source_file", "Файл"), ("comment", "Комментарий"),
+    ("origin", "Компьютер"), ("program", "Программа"), ("first_seen", "Впервые"),
+    ("last_seen", "Последний раз"), ("missing", "Не найден (1 = да)"),
 ]
 
 
@@ -317,11 +382,17 @@ def to_csv(rows: list[dict]) -> bytes:
 
 
 def allowed_list(conn, today: date) -> list[dict]:
-    """Список разрешённого с непросроченным допуском, для MCP-шлюза или другой системы."""
+    """Список разрешённого с непросроченным допуском, для MCP-шлюза или другой системы.
+
+    Один и тот же объект (вид и отпечаток) может быть разрешён на нескольких компьютерах.
+    Шлюзу он нужен один раз: берём запись с самым дальним сроком."""
     rows = conn.execute(
-        "SELECT * FROM entries WHERE status = ? AND valid_until >= ? ORDER BY name",
+        "SELECT * FROM entries WHERE status = ? AND valid_until >= ? ORDER BY valid_until DESC, id",
         (ALLOWED, today.isoformat()),
     ).fetchall()
+    unique = {}
+    for r in rows:
+        unique.setdefault((r["kind"], r["fingerprint"]), r)
     return [
         {
             "name": r["name"],
@@ -331,7 +402,7 @@ def allowed_list(conn, today: date) -> list[dict]:
             "hash": r["fingerprint"],
             "valid_until": r["valid_until"],
         }
-        for r in rows
+        for r in sorted(unique.values(), key=lambda r: (r["name"], r["kind"]))
     ]
 
 

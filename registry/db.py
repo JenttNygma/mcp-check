@@ -4,7 +4,8 @@
 - entries: объекты в реестре, одна строка на объект в конкретном месте;
 - decisions: история событий и решений, записи только добавляются;
 - risks: черновики рисков, один риск на объект;
-- assets: справочник активов.
+- assets: справочник активов;
+- collector_runs, collector_errors: проходы сборщика и файлы, которые не прочитались (этап 3).
 
 Исходные файлы не сохраняются: только хеши и замаскированные находки.
 """
@@ -20,7 +21,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY,
     location_key TEXT NOT NULL UNIQUE,      -- где найден объект: откуда, файл, вид, имя
-    origin TEXT NOT NULL,                   -- «ручная загрузка», на этапе 3 имя компьютера
+    origin TEXT NOT NULL,                   -- «ручная загрузка» или имя компьютера
     source_file TEXT NOT NULL,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -45,7 +46,12 @@ CREATE TABLE IF NOT EXISTS entries (
     decided_fingerprint TEXT,               -- по какой версии принято решение
     comment TEXT,
     first_seen TEXT NOT NULL,
-    last_seen TEXT NOT NULL
+    last_seen TEXT NOT NULL,
+    program TEXT,                           -- этап 3: программа (Claude Code, Cursor...), у ручной загрузки пусто
+    missing INTEGER NOT NULL DEFAULT 0,     -- 1: сборщик больше не находит объект
+    parts_json TEXT NOT NULL DEFAULT '{}',  -- хеши частей и замаскированные описания текущей версии
+    decided_parts_json TEXT,                -- то же для версии, по которой принято решение
+    changes_json TEXT NOT NULL DEFAULT '[]' -- что изменилось относительно решённой версии
 );
 
 CREATE INDEX IF NOT EXISTS entries_fingerprint ON entries (kind, fingerprint);
@@ -99,7 +105,47 @@ CREATE TABLE IF NOT EXISTS risks (
     due_date TEXT,
     status TEXT NOT NULL DEFAULT 'черновик'
 );
+
+CREATE TABLE IF NOT EXISTS collector_runs (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    source TEXT NOT NULL,                   -- «этот компьютер» или «папка EDR»
+    hosts TEXT NOT NULL DEFAULT '',
+    files INTEGER NOT NULL DEFAULT 0,
+    new INTEGER NOT NULL DEFAULT 0,
+    changed INTEGER NOT NULL DEFAULT 0,
+    unchanged INTEGER NOT NULL DEFAULT 0,
+    missing INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS collector_errors (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES collector_runs (id),
+    host TEXT NOT NULL,
+    program TEXT NOT NULL,
+    path TEXT NOT NULL,
+    message TEXT NOT NULL
+);
 """
+
+# Колонки, которых не было в базе этапа 2. Старую базу дополняем при подключении.
+NEW_ENTRY_COLUMNS = {
+    "program": "TEXT",
+    "missing": "INTEGER NOT NULL DEFAULT 0",
+    "parts_json": "TEXT NOT NULL DEFAULT '{}'",
+    "decided_parts_json": "TEXT",
+    "changes_json": "TEXT NOT NULL DEFAULT '[]'",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(entries)")}
+    for column, definition in NEW_ENTRY_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE entries ADD COLUMN {column} {definition}")
+    conn.commit()
 
 
 def db_path() -> Path:
@@ -115,6 +161,7 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
 
 

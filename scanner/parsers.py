@@ -56,6 +56,7 @@ class ParsedToolList:
     tools_path: str  # tools или result.tools
     tool_count: int
     fields: list[TextField]
+    tools: list = field(default_factory=list)  # разобранный список, для отпечатка и частей
 
 
 @dataclass
@@ -63,6 +64,7 @@ class ParsedSkill:
     name: str
     description: str
     fields: list[TextField]
+    body: str = ""  # текст после YAML-шапки
 
 
 # ---------- общее ----------
@@ -256,7 +258,8 @@ def _parse_tool_list(tools, tools_path: str, filename: str) -> ParsedToolList:
                 fields.extend(collect_strings(tool[key], f"{prefix}.{key}"))
 
     name = filename.replace("\\", "/").rsplit("/", 1)[-1]
-    return ParsedToolList(name=name, tools_path=tools_path, tool_count=len(tools), fields=fields)
+    return ParsedToolList(name=name, tools_path=tools_path, tool_count=len(tools), fields=fields,
+                          tools=tools)
 
 
 # ---------- SKILL.md ----------
@@ -294,4 +297,5 @@ def _parse_skill(text: str, filename: str) -> ParsedSkill:
 
     # Проверяем весь файл целиком, включая шапку: атака бывает и в description.
     fields = [TextField(location="", text=text, first_line=1)]
-    return ParsedSkill(name=name.strip(), description=description.strip(), fields=fields)
+    body = "\n".join(lines[end + 1:])
+    return ParsedSkill(name=name.strip(), description=description.strip(), fields=fields, body=body)

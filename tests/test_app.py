@@ -56,3 +56,19 @@ def test_pages_on_filled_db(db_file, page):
     if page == "Риски":
         assert risks > 0
         assert len(at.dataframe[0].value) == risks
+
+
+def test_check_this_computer_button(db_file, tmp_path, monkeypatch):
+    """Кнопка на странице «Реестр» делает один проход. Компьютер выдуманный (временная папка)."""
+    from tests.test_collector import FakeMachine
+
+    machine = FakeMachine(tmp_path / "pc")
+    monkeypatch.setenv("MCP_CHECK_PATHS", str(machine.paths_yaml))
+    at = open_page("Реестр")
+    button = next(b for b in at.button if b.label == "Проверить этот компьютер")
+    button.click().run()
+    assert not at.exception, at.exception
+    assert any("Проход №1" in s.value for s in at.success)
+    conn = db.connect(db_file)
+    assert len(service.list_entries(conn)) == 5
+    conn.close()
