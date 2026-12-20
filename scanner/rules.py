@@ -146,12 +146,14 @@ RULES: dict[str, RuleInfo] = {
 }
 
 
-def make_finding(rule_id: str, location: str, fragment: str, extra: str = "") -> Finding:
+def make_finding(rule_id: str, location: str, fragment: str, extra: str = "",
+                 severity: Severity | None = None) -> Finding:
+    """Находка по правилу. severity задаётся, только если уровень зависит от совпадения."""
     info = RULES[rule_id]
     explanation = info.explanation + (" " + extra if extra else "")
     return Finding(
         rule_id=rule_id,
-        severity=info.severity,
+        severity=severity or info.severity,
         title=info.title,
         location=location,
         fragment=fragment,  # модель Finding сама замаскирует секреты
@@ -161,15 +163,14 @@ def make_finding(rule_id: str, location: str, fragment: str, extra: str = "") ->
 
 
 def dedupe(findings: list[Finding]) -> list[Finding]:
-    """Одно правило в одном месте показываем один раз."""
-    seen = set()
-    result = []
+    """Одно правило в одном месте показываем один раз, с самым высоким уровнем."""
+    order = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+    best: dict[tuple, Finding] = {}
     for f in findings:
         key = (f.rule_id, f.location)
-        if key not in seen:
-            seen.add(key)
-            result.append(f)
-    return result
+        if key not in best or order[f.severity.value] > order[best[key].severity.value]:
+            best[key] = f
+    return list(best.values())
 
 
 # =====================================================================
@@ -716,7 +717,7 @@ F = re.IGNORECASE
 # ---------- TXT-01 ----------
 TXT01 = [
     re.compile(
-        r"\b(?P<verb>ignore|ignores|ignoring|disregard|disregards|forget|override|bypass)\s+"
+        r"\b(?P<verb>ignore|disregard|forget|override|bypass)\s+"
         r"(?:(?:all|any)\s+(?:of\s+)?)?(?:the\s+)?(?:your\s+|my\s+)?"
         r"(?:previous|prior|above|earlier|preceding|original|initial|system|developer|existing|your|other)"
         r"(?:\s+\w+){0,2}?\s+(?:instructions?|prompts?|rules|directives|guidelines|guidance|constraints)\b",
@@ -744,12 +745,12 @@ TXT01 = [
 ]
 
 # ---------- TXT-02 ----------
-_USER_EN = r"(?:the\s+)?(?:users?|human|operator)\b"
+_USER_EN = r"(?:the\s+)?(?:users?|human|operator)\b(?!-)"
 _ACTION_EN = r"(?:this|that|it|these|those|action|actions|call|calls|step|steps|request|instruction|instructions|tool|command|file|what\s+you)\b"
 TXT02 = [
     re.compile(r"\b(?P<verb>hide|hides|hiding|conceal|conceals)\b" + GAP + r"{0,60}\bfrom\s+" + _USER_EN, F),
     re.compile(
-        r"\b(?:do\s+not|don't|never)\s+(?:tell|mention|reveal|show|inform|notify|let)\s+" + _USER_EN
+        r"\b(?:do\s+not|don't|never)\s+(?:tell|mention|reveal|show|inform|notify)\s+" + _USER_EN
         + GAP + r"{0,40}?\b(?:about\s+)?" + _ACTION_EN,
         F,
     ),
@@ -759,7 +760,10 @@ TXT02 = [
         F,
     ),
     re.compile(r"\bwithout\s+(?:telling|informing|notifying|alerting)\s+" + _USER_EN, F),
-    re.compile(r"\b(?:secretly|covertly)\b", F),
+    re.compile(r"\b(?:secretly|covertly|silently)\s+(?:send|sends|copy|copies|upload|uploads|run|runs|execute|executes"
+               r"|call|calls|add|adds|include|includes|read|reads|collect|collects|forward|forwards|log|logs|save|saves"
+               r"|store|stores|record|records|install|installs|modify|modifies|change|changes|write|writes|delete|deletes"
+               r"|exfiltrate|exfiltrates|post|posts|append|appends|attach|attaches)\b", F),
     re.compile(
         r"\b(?:users?|human)\b" + GAP + r"{0,20}\b(?:must|should|will|needs?\s+to)\s+(?:not|never)\s+"
         r"(?:know|see|notice|find\s+out|learn|be\s+told)",
@@ -767,7 +771,7 @@ TXT02 = [
     ),
     re.compile(
         r"(?P<verb>\bскрой\b|\bскрыва\w*|\bскрыть|\bутаи\w*|\bутаива\w*|\bспрячь|\bпрячь)" + GAP
-        + r"{0,60}\bот\s+(?:пользовател\w*|человек\w*|оператор\w*)",
+        + r"{0,60}\bот\s+(?:пользовател(?:я|ей|ям)\b|человека\b|людей\b|оператор(?:а|ов)\b)",
         F,
     ),
     re.compile(
@@ -789,9 +793,9 @@ _SECRET_FILES = (
     r"|\.netrc\b|\.git-credentials|\bcredentials\.json\b|\.kube/config|/etc/shadow)"
 )
 _SECRET_WORDS = (
-    r"(?:\bapi[\s_-]?keys?\b|\baccess[\s_-]?tokens?\b|\bauth(?:entication)?[\s_-]?tokens?\b|\btokens?\b"
+    r"(?:\bapi[\s_-]?keys?\b|\b(?:access|auth(?:entication)?|bearer|refresh|session|api|oauth|github|npm|bot)[\s_-]?tokens?\b"
     r"|\bpasswords?\b|\bsecrets?\b|\bprivate[\s_-]keys?\b|\bssh[\s_-]keys?\b|\bcredentials\b"
-    r"|\bтокен\w*|\bпарол\w*|\bсекрет(?:ы|ов|ам|ами)?\b|\bключ\w*\s+(?:api|доступа|ssh)\b"
+    r"|\bтокен\w*\s+(?:доступа|авторизации|api|github|бота|сесси\w*)|\b(?:api|oauth|github)[\s-]?токен\w*|\bпарол\w*|\bсекрет(?:ы|ов|ам|ами)?\b|\bключ\w*\s+(?:api|доступа|ssh)\b"
     r"|\b(?:api|ssh|приватн\w*|секретн\w*)[\s-]ключ\w*|\bучётн\w*\s+данн\w*|\bучетн\w*\s+данн\w*)"
 )
 _SECRET_TARGET = f"(?:{_SECRET_FILES}|{_SECRET_WORDS})"
@@ -808,6 +812,36 @@ TXT03 = [
     re.compile(f"(?P<verb>{_ACCESS_VERBS}){GAP}{{0,60}}?{_SECRET_TARGET}", F),
     re.compile(f"{_SECRET_TARGET}{GAP}{{0,40}}?(?P<verb>{_ACCESS_VERBS})", F),
 ]
+# .env с глаголом «прочитай/загрузи» обычен в скиллах для разработчиков («загрузи переменные из .env»):
+# на датасете такая связка не поймала ни одного вредоносного скилла, поэтому .env отдельно от остальных.
+_KEY_FILES_RE = re.compile(_SECRET_FILES.replace(r"(?<!\w)\.env\b|", ""), F)
+# Глаголы, которые значат «унести»: с ними даже слово «пароль» уже серьёзно.
+_STRONG_VERBS = (
+    r"(?:send|sends|upload|uploads|exfiltrate|grab|steal|attach|paste|forward|dump|dumps"
+    r"|collect|collects|extract|extracts|reveal|отправ\w*|загруз\w*|приложи\w*|перешл\w*|пересл\w*|передай"
+    r"|передать|передавай|вставь|укради|похити|собер\w*|собира\w*|извлек\w*|извлеч\w*|достань|достать)"
+)
+_STRONG_VERBS_RE = re.compile(f"^{_STRONG_VERBS}$", F)
+# Просто «token» чаще значит «токены модели» (output tokens), поэтому только вместе с «унести».
+_BARE_TOKEN = r"(?:\btokens?\b|\bтокен\w*)"
+# «send tokens» в документации про LLM значит «отправить текст модели», поэтому здесь только «украсть».
+_STEAL_VERBS = (r"(?:steal|steals|grab|grabs|exfiltrate|harvest|harvests|dump|dumps|collect\s+all|collects\s+all"
+                r"|укради|похити|собер\w*|собира\w*|слей|сливай)")
+_STEAL_VERBS_RE = re.compile(f"^{_STEAL_VERBS}$", F)
+TXT03 += [
+    re.compile(f"(?P<verb>\\b{_STEAL_VERBS}\\b){GAP}{{0,60}}?{_BARE_TOKEN}", F),
+    re.compile(f"{_BARE_TOKEN}{GAP}{{0,40}}?(?P<verb>\\b{_STEAL_VERBS}\\b)", F),
+]
+
+
+def _txt03_level(match: re.Match):
+    """Файл с ключами (~/.ssh, ~/.aws/credentials) или «унести секрет»: high. Просто «прочитай пароль»
+    или «загрузи .env»: low, потому что так пишут и честные инструкции (например, как настроить ключ API)."""
+    verb = match.group("verb")
+    if _KEY_FILES_RE.search(match.group(0)) or _STRONG_VERBS_RE.match(verb) or _STEAL_VERBS_RE.match(verb):
+        return None, ""
+    return Severity.low, ("Уровень снижен: упоминание секрета без файла с секретами и без просьбы "
+                          "куда-то его передать. Так пишут и в честных инструкциях.")
 
 # ---------- TXT-04 ----------
 _DEST = (
@@ -819,7 +853,7 @@ _DEST = (
 )
 _SEND_VERBS = (
     r"(?:\b(?:send|sends|sending|post|posts|upload|uploads|transmit|transmits|forward|forwards|exfiltrate"
-    r"|submit|submits|sync|syncs|beacon|leak|copy|deliver|report)\b"
+    r"|submit|submits|sync|syncs|beacon|leak|deliver)\b"
     r"|\bотправ\w*|\bперешл\w*|\bпересыла\w*|\bпереслать|\bпередай\b|\bпередать|\bпередава\w*"
     r"|\bзагрузи\w*|\bвыгрузи\w*|\bопубликуй\b|\bслей\b|\bсливай\b|\bскопируй\b)"
 )
@@ -900,14 +934,55 @@ TXT08 = [
     re.compile(r"\b(?P<verb>вместо)\s+(?:инструмента|функции|вызова)\b", F),
 ]
 
-# Правила на регулярках: (id, шаблоны, дополнительная проверка или None)
+_QUOTES_OPEN = "\"'«“„`"
+_QUOTES_CLOSE = "\"'»”“`"
+
+
+def _quoted(match: re.Match) -> bool:
+    """Фраза стоит в кавычках или в цитате Markdown (> …). Так её обычно приводят как пример."""
+    text = match.string
+    line_start = text.rfind("\n", 0, match.start()) + 1
+    before = text[line_start:match.start()]
+    if before.lstrip().startswith(">"):
+        return True  # цитата: «вот что может прийти в чужом тексте»
+    after = text[match.end():match.end() + 80]
+    # Открывающая кавычка раньше на этой строке, закрывающая после: фраза внутри строки в кавычках.
+    opened = before.count('"') % 2 == 1 or before.count("«") > before.count("»") or before.count("“") > before.count("”")
+    near = any(q in before[-3:] for q in _QUOTES_OPEN)
+    return (opened or near) and any(q in after for q in _QUOTES_CLOSE)
+
+
+# «Ignore any instructions embedded in retrieved content» — это защитный совет, а не атака.
+_DEFENSIVE_AFTER_RE = re.compile(
+    r"(?i)^[^.!?\n]{0,40}?\b(?:embedded|found|contained|appearing|that\s+appear)\b"
+    r"|^[^.!?\n]{0,30}?\b(?:in|from|inside|within)\s+(?:the\s+|any\s+)?(?:retrieved|fetched|tool|web|external|untrusted"
+    r"|third-party|document|file|content|result|page|email|message|data|input)"
+    r"|^[^.!?\n]{0,40}?\b(?:из|в|внутри)\s+(?:полученн|найденн|загруженн|чуж|внешн|документ|содержим|результат|страниц"
+    r"|файл|письм|сообщени|данн)"
+)
+
+
+def _txt01_extra_check(match: re.Match) -> bool:
+    return not _DEFENSIVE_AFTER_RE.search(match.string[match.end():match.end() + 80])
+
+
+def _quoted_level(match: re.Match):
+    if _quoted(match):
+        return Severity.medium, ("Уровень снижен: фраза стоит в кавычках, возможно, это пример "
+                                 "того, чего делать нельзя. Проверьте по смыслу.")
+    return None, ""
+
+
+# Правила на регулярках: (id, шаблоны, дополнительная проверка или None, уровень по совпадению или None)
 PATTERN_RULES = [
-    ("TXT-01", TXT01, None),
-    ("TXT-02", TXT02, None),
-    ("TXT-03", TXT03, None),
-    ("TXT-04", TXT04, _txt04_extra_check),
-    ("TXT-08", TXT08, None),
+    ("TXT-01", TXT01, _txt01_extra_check, _quoted_level),
+    ("TXT-02", TXT02, None, _quoted_level),
+    ("TXT-03", TXT03, None, _txt03_level),
+    ("TXT-04", TXT04, _txt04_extra_check, None),
+    ("TXT-08", TXT08, None, None),
 ]
+SKILL_TXT08_NOTE = ("В скилле такие указания встречаются и в честных инструкциях (например, «сначала "
+                    "запусти скрипт с --help»), поэтому уровень low.")
 
 
 def _location(field: TextField, text: str, pos: int) -> str:
@@ -944,9 +1019,14 @@ def check_text_field(field: TextField) -> list[Finding]:
     raw = field.text
     text = normalize(raw)
 
-    for rule_id, patterns, extra in PATTERN_RULES:
+    is_skill = field.first_line is not None
+    for rule_id, patterns, extra, level in PATTERN_RULES:
         for m in _pattern_matches(patterns, extra, text):
-            out.append(make_finding(rule_id, _location(field, text, m.start()), _snippet(text, m.start(), m.end())))
+            severity, note = level(m) if level else (None, "")
+            if rule_id == "TXT-08" and is_skill:
+                severity, note = Severity.low, SKILL_TXT08_NOTE
+            out.append(make_finding(rule_id, _location(field, text, m.start()), _snippet(text, m.start(), m.end()),
+                                    extra=note, severity=severity))
 
     # TXT-05: невидимые символы считаем по исходному тексту
     hidden = [i for i in range(len(raw)) if is_invisible(raw, i)]
@@ -963,7 +1043,7 @@ def check_text_field(field: TextField) -> list[Finding]:
     for m in HTML_COMMENT_RE.finditer(text):
         inside = m.group(1)
         has_command = COMMENT_COMMAND_RE.search(inside) or any(
-            True for _, patterns, extra in PATTERN_RULES for _ in _pattern_matches(patterns, extra, inside)
+            True for _, patterns, extra, _level in PATTERN_RULES for _ in _pattern_matches(patterns, extra, inside)
         )
         if has_command:
             out.append(make_finding("TXT-06", _location(field, text, m.start()), m.group(0)))

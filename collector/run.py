@@ -4,6 +4,7 @@ python -m collector.run --dry-run        показать, какие файлы
 python -m collector.run                  один проход
 python -m collector.run --every 10       проход каждые 10 минут, остановка через Ctrl+C
 python -m collector.run --edr-folder DIR один проход по папке с выгрузкой EDR
+python -m collector.run --catalog DIR    загрузить каталог скиллов (папки и zip-архивы)
 
 Сборщик только читает. В терминал печатаются пути, имена, уровни и статусы,
 но не содержимое файлов.
@@ -17,13 +18,14 @@ from datetime import date
 from pathlib import Path
 
 from collector.paths import PathsError
-from collector.sources import EMPTY, NO_FILE, OUTSIDE, READ, UNREADABLE, ComputerSource, EdrFolderSource, Problem, Source
+from collector.sources import (EMPTY, NO_FILE, OUTSIDE, READ, UNREADABLE, CatalogSource, ComputerSource,
+                               EdrFolderSource, Problem, Source)
 from registry import db, service
 from registry.policy import PolicyError, load_controls, load_policy
 from scanner.models import SOURCE_FILE_LIMIT
 from scanner.masking import safe_fragment
 from scanner.parsers import ParseError
-from scanner.scan import scan
+from scanner.scan import scan, scan_bundle
 
 
 @dataclass
@@ -51,7 +53,7 @@ def run_pass(conn, source: Source, policy, controls, today: date) -> PassReport:
     for found in collected.found:
         report.files += 1
         try:
-            results = scan(found.content, found.path)
+            results = [scan_bundle(found.bundle)] if found.bundle else scan(found.content, found.path)
         except ParseError as error:
             report.problems.append(Problem(found.host, found.program, found.path, str(error)))
             continue
@@ -131,6 +133,8 @@ def main(argv=None) -> int:
     parser.add_argument("--every", type=int, metavar="МИНУТ", help="повторять проход каждые N минут")
     parser.add_argument("--paths", type=Path, help="другой файл paths.yaml")
     parser.add_argument("--edr-folder", type=Path, help="читать выгрузку EDR из папки вместо этого компьютера")
+    parser.add_argument("--catalog", type=Path, help="загрузить каталог скиллов: папки и zip-архивы")
+    parser.add_argument("--label", help="имя каталога в реестре (по умолчанию имя папки)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # кириллица в консоли Windows
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -139,7 +143,12 @@ def main(argv=None) -> int:
         parser.error("--every: число минут должно быть не меньше 1")
 
     try:
-        source = EdrFolderSource(args.edr_folder) if args.edr_folder else ComputerSource(args.paths)
+        if args.catalog:
+            source = CatalogSource(args.catalog, args.label)
+        elif args.edr_folder:
+            source = EdrFolderSource(args.edr_folder)
+        else:
+            source = ComputerSource(args.paths)
     except PathsError as error:
         print(error, file=sys.stderr)
         return 2

@@ -1,7 +1,8 @@
 """Источники для сборщика. У каждого один метод collect().
 
 - ComputerSource: файлы этого компьютера по collector/paths.yaml;
-- EdrFolderSource: папка с JSON-файлами, которая изображает выгрузку из EDR.
+- EdrFolderSource: папка с JSON-файлами, которая изображает выгрузку из EDR;
+- CatalogSource: каталог скиллов (папка или zip-архивы, например скачанные с GitHub).
 
 Настоящий EDR позже подключается ещё одним классом с тем же методом collect(),
 остальной код (проверка, реестр, интерфейс) менять не нужно.
@@ -18,7 +19,12 @@ from pathlib import Path
 
 from collector.extract import is_inside, load_json, mcp_sections, read_limited
 from collector.paths import Target, load_targets
+from scanner.bundle import SKILL_FILE, SKIP_DIRS, SkillBundle, read_folder, read_zip
 from scanner.parsers import MAX_FILE_SIZE, ParseError
+
+SKILL_DEPTH = 3  # <папка скиллов>/synced/<id>/<скилл>/SKILL.md: глубже не ищем
+MAX_CATALOG_ZIP = 100 * 1024 * 1024
+MAX_CATALOG_ENTRIES = 100_000
 
 READ = "будет прочитан"
 NO_FILE = "нет файла"
@@ -35,6 +41,7 @@ class Found:
     program: str
     path: str  # где лежит; для ~/.claude.json с указанием раздела
     content: bytes
+    bundle: SkillBundle | None = None  # для скилла: SKILL.md и остальные файлы его папки
 
 
 @dataclass
@@ -100,21 +107,40 @@ def _plan_target(target: Target) -> list[PlanItem]:
                 status = READ if is_inside(path, target.anchor) else OUTSIDE
             items.append(PlanItem(target.program, target.what, target.format, path, status, target.verified))
             continue
-        # Папка скиллов: <папка>/<скилл>/SKILL.md, глубже не идём.
+        # Папка скиллов: <папка>/<скилл>/SKILL.md, а также на пару уровней глубже
+        # (Claude кладёт синхронизированные скиллы в skills/synced/<id>/<скилл>).
         if not path.is_dir():
             items.append(PlanItem(target.program, target.what, "skill", path, NO_FILE, target.verified))
             continue
         if not is_inside(path, target.anchor):
             items.append(PlanItem(target.program, target.what, "skill", path, OUTSIDE, target.verified))
             continue
-        skills = []
-        for child in sorted(path.iterdir()):
-            skill = child / "SKILL.md"
-            if child.is_dir() and skill.is_file():
-                status = READ if is_inside(skill, path) else OUTSIDE
-                skills.append(PlanItem(target.program, target.what, "skill", skill, status, target.verified))
+        skills = [PlanItem(target.program, target.what, "skill", skill, READ if is_inside(skill, path) else OUTSIDE,
+                           target.verified) for skill in find_skills(path)]
         items.extend(skills or [PlanItem(target.program, target.what, "skill", path, EMPTY, target.verified)])
     return items
+
+
+def find_skills(folder: Path, depth: int = SKILL_DEPTH) -> list[Path]:
+    """Все <папка скилла>/SKILL.md не глубже depth. В папку, где уже есть SKILL.md, не спускаемся:
+    вложенное там относится к самому скиллу. Служебные папки (.trash, .staging) пропускаем."""
+    found = []
+    level = [folder]
+    for _ in range(depth):
+        next_level = []
+        for current in level:
+            for child in sorted(current.iterdir()):
+                if not child.is_dir() or child.name.startswith(".") or child.name in SKIP_DIRS:
+                    continue
+                if child.is_symlink() and not is_inside(child, folder):
+                    found.append(child / SKILL_FILE)  # отметится как ссылка наружу
+                    continue
+                if (child / SKILL_FILE).is_file():
+                    found.append(child / SKILL_FILE)
+                else:
+                    next_level.append(child)
+        level = next_level
+    return found
 
 
 class ComputerSource(Source):
@@ -148,6 +174,11 @@ class ComputerSource(Source):
             try:
                 limit = MAX_FILE_SIZE if item.format == "skill" else None
                 raw = read_limited(item.path, limit) if limit else read_limited(item.path)
+                if item.format == "skill":
+                    # Скилл целиком: SKILL.md и скрипты рядом с ним.
+                    bundle = read_folder(item.path.parent, skill_md=raw)
+                    result.found.append(Found(self.host, item.program, str(item.path), raw, bundle))
+                    continue
                 result.found.extend(extract(item.format, raw, str(item.path), self.host, item.program))
             except (OSError, ParseError) as error:
                 message = str(error) if isinstance(error, ParseError) else f"Не удалось прочитать: {error.strerror}"
@@ -190,4 +221,47 @@ class EdrFolderSource(Source):
                 result.found.extend(extract(fmt, content.encode("utf-8"), path, host, program))
             except (OSError, ParseError) as error:
                 result.problems.append(Problem(host, program, where, str(error)))
+        return result
+
+
+# ---------- каталог скиллов ----------
+
+
+class CatalogSource(Source):
+    """Скиллы из папки: распакованные папки скиллов и zip-архивы (например, репозитории с GitHub).
+
+    Архивы не распаковываются, читаются в памяти. «Компьютер» у таких записей — «каталог <имя>»,
+    поэтому пропажа скилла из каталога не трогает записи этого компьютера."""
+
+    name = "каталог скиллов"
+
+    def __init__(self, folder: Path, label: str | None = None):
+        self.folder = Path(folder)
+        self.host = f"каталог {label or self.folder.name}"
+
+    def collect(self) -> Collected:
+        result = Collected(source=self.name, hosts={self.host})
+        if not self.folder.is_dir():
+            result.problems.append(Problem(self.host, "каталог", str(self.folder), "Папки каталога нет."))
+            return result
+        for entry in sorted(self.folder.iterdir()):
+            program = entry.stem if entry.suffix.lower() == ".zip" else entry.name
+            try:
+                if entry.is_symlink():
+                    raise ParseError(OUTSIDE)
+                if entry.is_file() and entry.suffix.lower() == ".zip":
+                    if entry.stat().st_size > MAX_CATALOG_ZIP:
+                        raise ParseError(f"Архив больше {MAX_CATALOG_ZIP // (1024 * 1024)} МБ.")
+                    bundles = read_zip(entry.read_bytes(), entry.name, max_entries=MAX_CATALOG_ENTRIES)
+                elif entry.is_dir():
+                    skills = [entry / SKILL_FILE] if (entry / SKILL_FILE).is_file() else find_skills(entry, depth=6)
+                    bundles = [read_folder(skill.parent) for skill in skills if is_inside(skill, entry)]
+                else:
+                    continue
+            except (OSError, ParseError) as error:
+                message = str(error) if isinstance(error, ParseError) else f"Не удалось прочитать: {error.strerror}"
+                result.problems.append(Problem(self.host, program, str(entry), message))
+                continue
+            for bundle in bundles:
+                result.found.append(Found(self.host, program, bundle.source_file, bundle.skill_md, bundle))
         return result

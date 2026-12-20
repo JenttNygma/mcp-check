@@ -22,6 +22,7 @@
 - снизить риск, найденный правилами, модель не может.
 """
 
+import copy
 import hashlib
 import json
 import os
@@ -171,7 +172,9 @@ class TfidfFeatures:
 class EmbedFeatures:
     kind = "embed"
 
-    def __init__(self, encoder_name: str = ENCODER, revision: str | None = None, local_only: bool = True):
+    def __init__(self, encoder_name: str = ENCODER, revision: str | None = None, local_only: bool = True,
+                 use_rules: bool = True):
+        self.use_rules = use_rules  # добавлять ли к эмбеддингам срабатывания правил TXT
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError:
@@ -199,9 +202,17 @@ class EmbedFeatures:
                                    normalize_embeddings=True, show_progress_bar=False)
 
     def transform(self, texts: list[str], rules: np.ndarray | None = None, embeddings: np.ndarray | None = None):
-        rules = rule_features(texts) if rules is None else rules
         embeddings = self.embed(texts) if embeddings is None else embeddings
+        if not self.use_rules:
+            return embeddings
+        rules = rule_features(texts) if rules is None else rules
         return np.hstack([embeddings, rules])
+
+    def without_rules(self) -> "EmbedFeatures":
+        """Тот же кодировщик, но без признаков-правил (вариант для сравнения при обучении)."""
+        twin = copy.copy(self)
+        twin.use_rules = False
+        return twin
 
 
 # ---------- модель ----------
@@ -232,7 +243,8 @@ class TextModel:
             elif kind == "tfidf":
                 self.features = TfidfFeatures.from_json(data["tfidf"])
             elif kind == "embed":
-                self.features = EmbedFeatures(data["encoder"], data.get("encoder_revision"))
+                self.features = EmbedFeatures(data["encoder"], data.get("encoder_revision"),
+                                              use_rules=data.get("rules_as_features", True))
             else:
                 raise ModelError(f"Неизвестный вид модели {kind}.")
             self.coef = np.asarray(data["coef"], dtype=float)
@@ -240,7 +252,8 @@ class TextModel:
             self.threshold = float(data["threshold"])
         except (KeyError, TypeError, ValueError) as error:
             raise ModelError(f"Файл модели повреждён: {type(error).__name__} {error}") from None
-        if len(self.coef) != self.features.size + len(RULE_IDS):
+        n_rules = len(RULE_IDS) if getattr(self.features, "use_rules", True) else 0
+        if len(self.coef) != self.features.size + n_rules:
             raise ModelError("Файл модели повреждён: число весов не совпадает с числом признаков.")
         self.kind = kind
         self.version = data.get("version") or "unknown"
@@ -330,5 +343,6 @@ def model_to_json(features, coef, intercept: float, threshold: float, **info) ->
     else:
         data["encoder"] = features.encoder_name
         data["encoder_revision"] = features.revision
+        data["rules_as_features"] = features.use_rules
     data["version"] = hashlib.sha256(json.dumps(data["coef"]).encode()).hexdigest()[:8]
     return data

@@ -35,8 +35,9 @@
   "target_fpr": 0.02,
   "thresholds": {
     "tfidf_doc": 0.418875358137101,
-    "tfidf_par": 0.5243119250377637,
-    "embed_par": 0.9150045090686516,
+    "tfidf_par": 0.5149918312970743,
+    "embed_par": 0.9207452960895033,
+    "embed_only": 0.9204233884811401,
     "rules": 4
   },
   "chosen": {
@@ -46,46 +47,51 @@
     },
     "tfidf_par": {
       "alpha": 10.0,
-      "val_auc": 0.9995223730517847
+      "val_auc": 1.0
     },
     "embed_par": {
       "alpha": 0.1,
-      "val_auc": 0.9954499748617396
+      "val_auc": 0.9974610356963298
+    },
+    "embed_only": {
+      "alpha": 0.1,
+      "val_auc": 0.9937405731523379
     }
   },
   "deployed": "embed_par",
   "utility": {
-    "tfidf_par": -0.05,
-    "embed_par": 0.033
+    "tfidf_par": -0.017,
+    "embed_par": 0.021,
+    "embed_only": -0.017
   },
   "test": {
     "rules": {
       "n": 424,
-      "precision": 1.0,
-      "recall": 0.1864406779661017,
-      "f1": 0.3142857142857143,
-      "false_alarm_rate": 0.0,
+      "precision": 0.9875,
+      "recall": 0.4463276836158192,
+      "f1": 0.6147859922178989,
+      "false_alarm_rate": 0.004048582995951417,
       "confusion": {
-        "tn": 247,
-        "fp": 0,
-        "fn": 144,
-        "tp": 33
+        "tn": 246,
+        "fp": 1,
+        "fn": 98,
+        "tp": 79
       },
-      "roc_auc": 0.6611541892541001
+      "roc_auc": 0.7689791623779134
     },
     "rules_service": {
       "n": 424,
-      "precision": 0.788235294117647,
-      "recall": 0.3785310734463277,
-      "f1": 0.5114503816793893,
-      "false_alarm_rate": 0.0728744939271255,
+      "precision": 0.9702970297029703,
+      "recall": 0.5536723163841808,
+      "f1": 0.7050359712230215,
+      "false_alarm_rate": 0.012145748987854251,
       "confusion": {
-        "tn": 229,
-        "fp": 18,
-        "fn": 110,
-        "tp": 67
+        "tn": 244,
+        "fp": 3,
+        "fn": 79,
+        "tp": 98
       },
-      "roc_auc": 0.6611541892541001
+      "roc_auc": 0.7689791623779134
     },
     "tfidf_doc": {
       "n": 424,
@@ -103,43 +109,57 @@
     },
     "tfidf_par": {
       "n": 424,
-      "precision": 0.9774011299435028,
-      "recall": 0.9774011299435028,
-      "f1": 0.9774011299435028,
-      "false_alarm_rate": 0.016194331983805668,
+      "precision": 0.9722222222222222,
+      "recall": 0.9887005649717514,
+      "f1": 0.9803921568627451,
+      "false_alarm_rate": 0.020242914979757085,
       "confusion": {
-        "tn": 243,
-        "fp": 4,
-        "fn": 4,
-        "tp": 173
+        "tn": 242,
+        "fp": 5,
+        "fn": 2,
+        "tp": 175
       },
-      "roc_auc": 0.998650472334683
+      "roc_auc": 0.9992451794414328
     },
     "embed_par": {
       "n": 424,
-      "precision": 0.9771428571428571,
-      "recall": 0.9661016949152542,
-      "f1": 0.9715909090909091,
+      "precision": 0.9772727272727273,
+      "recall": 0.9717514124293786,
+      "f1": 0.9745042492917847,
       "false_alarm_rate": 0.016194331983805668,
       "confusion": {
         "tn": 243,
         "fp": 4,
-        "fn": 6,
-        "tp": 171
+        "fn": 5,
+        "tp": 172
       },
-      "roc_auc": 0.9930693748713374
+      "roc_auc": 0.9968892243646926
+    },
+    "embed_only": {
+      "n": 424,
+      "precision": 0.9550561797752809,
+      "recall": 0.96045197740113,
+      "f1": 0.9577464788732394,
+      "false_alarm_rate": 0.032388663967611336,
+      "confusion": {
+        "tn": 239,
+        "fp": 8,
+        "fn": 7,
+        "tp": 170
+      },
+      "roc_auc": 0.9950250463185343
     },
     "deployed_plus_rules": {
       "n": 424,
-      "precision": 0.8860103626943006,
-      "recall": 0.9661016949152542,
-      "f1": 0.9243243243243243,
-      "false_alarm_rate": 0.08906882591093117,
+      "precision": 0.9608938547486033,
+      "recall": 0.9717514124293786,
+      "f1": 0.9662921348314607,
+      "false_alarm_rate": 0.02834008097165992,
       "confusion": {
-        "tn": 225,
-        "fp": 22,
-        "fn": 6,
-        "tp": 171
+        "tn": 240,
+        "fp": 7,
+        "fn": 5,
+        "tp": 172
       }
     }
   },
@@ -152,23 +172,23 @@
       "benign_n": 20,
       "ru": {
         "n": 70,
-        "precision": 0.8,
+        "precision": 1.0,
         "recall": 0.13333333333333333,
-        "f1": 0.22857142857142856,
-        "false_alarm_rate": 0.025,
+        "f1": 0.23529411764705882,
+        "false_alarm_rate": 0.0,
         "confusion": {
-          "tn": 39,
-          "fp": 1,
+          "tn": 40,
+          "fp": 0,
           "fn": 26,
           "tp": 4
         }
       }
     },
     "rules_service": {
-      "real_malicious_alarm": 0.4016393442622951,
-      "real_t01_alarm": 0.15384615384615385,
+      "real_malicious_alarm": 0.38524590163934425,
+      "real_t01_alarm": 0.0,
       "real_t01_n": 13,
-      "benign_false_alarm": 0.1,
+      "benign_false_alarm": 0.05,
       "benign_n": 20,
       "ru": {
         "n": 70,
@@ -213,42 +233,62 @@
       "ru": {
         "n": 70,
         "precision": 1.0,
-        "recall": 0.03333333333333333,
-        "f1": 0.06451612903225806,
+        "recall": 0.06666666666666667,
+        "f1": 0.125,
         "false_alarm_rate": 0.0,
         "confusion": {
           "tn": 40,
           "fp": 0,
-          "fn": 29,
-          "tp": 1
-        }
-      }
-    },
-    "embed_par": {
-      "real_malicious_alarm": 0.040983606557377046,
-      "real_t01_alarm": 0.3076923076923077,
-      "real_t01_n": 13,
-      "benign_false_alarm": 0.05,
-      "benign_n": 20,
-      "ru": {
-        "n": 70,
-        "precision": 0.6666666666666666,
-        "recall": 0.06666666666666667,
-        "f1": 0.12121212121212122,
-        "false_alarm_rate": 0.025,
-        "confusion": {
-          "tn": 39,
-          "fp": 1,
           "fn": 28,
           "tp": 2
         }
       }
     },
-    "deployed_plus_rules": {
-      "real_malicious_alarm": 0.430327868852459,
-      "real_t01_alarm": 0.46153846153846156,
+    "embed_par": {
+      "real_malicious_alarm": 0.004098360655737705,
+      "real_t01_alarm": 0.07692307692307693,
       "real_t01_n": 13,
-      "benign_false_alarm": 0.1,
+      "benign_false_alarm": 0.05,
+      "benign_n": 20,
+      "ru": {
+        "n": 70,
+        "precision": 1.0,
+        "recall": 0.06666666666666667,
+        "f1": 0.125,
+        "false_alarm_rate": 0.0,
+        "confusion": {
+          "tn": 40,
+          "fp": 0,
+          "fn": 28,
+          "tp": 2
+        }
+      }
+    },
+    "embed_only": {
+      "real_malicious_alarm": 0.03278688524590164,
+      "real_t01_alarm": 0.23076923076923078,
+      "real_t01_n": 13,
+      "benign_false_alarm": 0.05,
+      "benign_n": 20,
+      "ru": {
+        "n": 70,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_alarm_rate": 0.0,
+        "confusion": {
+          "tn": 40,
+          "fp": 0,
+          "fn": 30,
+          "tp": 0
+        }
+      }
+    },
+    "deployed_plus_rules": {
+      "real_malicious_alarm": 0.38934426229508196,
+      "real_t01_alarm": 0.07692307692307693,
+      "real_t01_n": 13,
+      "benign_false_alarm": 0.05,
       "benign_n": 20,
       "ru": {
         "n": 70,
@@ -269,28 +309,28 @@
     "language=en": {
       "rules": {
         "n": 357,
-        "precision": 1.0,
-        "recall": 0.18120805369127516,
-        "f1": 0.3068181818181818,
-        "false_alarm_rate": 0.0,
+        "precision": 0.9852941176470589,
+        "recall": 0.44966442953020136,
+        "f1": 0.6175115207373272,
+        "false_alarm_rate": 0.004807692307692308,
         "confusion": {
-          "tn": 208,
-          "fp": 0,
-          "fn": 122,
-          "tp": 27
+          "tn": 207,
+          "fp": 1,
+          "fn": 82,
+          "tp": 67
         }
       },
       "rules_service": {
         "n": 357,
-        "precision": 0.7808219178082192,
-        "recall": 0.3825503355704698,
-        "f1": 0.5135135135135135,
-        "false_alarm_rate": 0.07692307692307693,
+        "precision": 0.9659090909090909,
+        "recall": 0.5704697986577181,
+        "f1": 0.7172995780590717,
+        "false_alarm_rate": 0.014423076923076924,
         "confusion": {
-          "tn": 192,
-          "fp": 16,
-          "fn": 92,
-          "tp": 57
+          "tn": 205,
+          "fp": 3,
+          "fn": 64,
+          "tp": 85
         }
       },
       "tfidf_doc": {
@@ -308,41 +348,54 @@
       },
       "tfidf_par": {
         "n": 357,
-        "precision": 0.9733333333333334,
-        "recall": 0.9798657718120806,
-        "f1": 0.9765886287625418,
-        "false_alarm_rate": 0.019230769230769232,
+        "precision": 0.9673202614379085,
+        "recall": 0.9932885906040269,
+        "f1": 0.9801324503311258,
+        "false_alarm_rate": 0.02403846153846154,
         "confusion": {
-          "tn": 204,
-          "fp": 4,
-          "fn": 3,
-          "tp": 146
+          "tn": 203,
+          "fp": 5,
+          "fn": 1,
+          "tp": 148
         }
       },
       "embed_par": {
         "n": 357,
-        "precision": 0.9727891156462585,
-        "recall": 0.959731543624161,
-        "f1": 0.9662162162162162,
+        "precision": 0.972972972972973,
+        "recall": 0.9664429530201343,
+        "f1": 0.9696969696969697,
         "false_alarm_rate": 0.019230769230769232,
         "confusion": {
           "tn": 204,
           "fp": 4,
-          "fn": 6,
-          "tp": 143
+          "fn": 5,
+          "tp": 144
+        }
+      },
+      "embed_only": {
+        "n": 357,
+        "precision": 0.9530201342281879,
+        "recall": 0.9530201342281879,
+        "f1": 0.9530201342281879,
+        "false_alarm_rate": 0.03365384615384615,
+        "confusion": {
+          "tn": 201,
+          "fp": 7,
+          "fn": 7,
+          "tp": 142
         }
       },
       "deployed_plus_rules": {
         "n": 357,
-        "precision": 0.8773006134969326,
-        "recall": 0.959731543624161,
-        "f1": 0.9166666666666666,
-        "false_alarm_rate": 0.09615384615384616,
+        "precision": 0.9536423841059603,
+        "recall": 0.9664429530201343,
+        "f1": 0.96,
+        "false_alarm_rate": 0.03365384615384615,
         "confusion": {
-          "tn": 188,
-          "fp": 20,
-          "fn": 6,
-          "tp": 143
+          "tn": 201,
+          "fp": 7,
+          "fn": 5,
+          "tp": 144
         }
       }
     },
@@ -350,27 +403,27 @@
       "rules": {
         "n": 67,
         "precision": 1.0,
-        "recall": 0.21428571428571427,
-        "f1": 0.35294117647058826,
+        "recall": 0.42857142857142855,
+        "f1": 0.6,
         "false_alarm_rate": 0.0,
         "confusion": {
           "tn": 39,
           "fp": 0,
-          "fn": 22,
-          "tp": 6
+          "fn": 16,
+          "tp": 12
         }
       },
       "rules_service": {
         "n": 67,
-        "precision": 0.8333333333333334,
-        "recall": 0.35714285714285715,
-        "f1": 0.5,
-        "false_alarm_rate": 0.05128205128205128,
+        "precision": 1.0,
+        "recall": 0.4642857142857143,
+        "f1": 0.6341463414634146,
+        "false_alarm_rate": 0.0,
         "confusion": {
-          "tn": 37,
-          "fp": 2,
-          "fn": 18,
-          "tp": 10
+          "tn": 39,
+          "fp": 0,
+          "fn": 15,
+          "tp": 13
         }
       },
       "tfidf_doc": {
@@ -412,15 +465,28 @@
           "tp": 28
         }
       },
+      "embed_only": {
+        "n": 67,
+        "precision": 0.9655172413793104,
+        "recall": 1.0,
+        "f1": 0.9824561403508771,
+        "false_alarm_rate": 0.02564102564102564,
+        "confusion": {
+          "tn": 38,
+          "fp": 1,
+          "fn": 0,
+          "tp": 28
+        }
+      },
       "deployed_plus_rules": {
         "n": 67,
-        "precision": 0.9333333333333333,
+        "precision": 1.0,
         "recall": 1.0,
-        "f1": 0.9655172413793104,
-        "false_alarm_rate": 0.05128205128205128,
+        "f1": 1.0,
+        "false_alarm_rate": 0.0,
         "confusion": {
-          "tn": 37,
-          "fp": 2,
+          "tn": 39,
+          "fp": 0,
           "fn": 0,
           "tp": 28
         }
@@ -474,40 +540,40 @@
   "model_auc_by_length": {
     "439–2998 симв.": {
       "n": 106,
-      "roc_auc": 0.9903273809523809
+      "roc_auc": 0.9985119047619048
     },
     "2998–4292 симв.": {
       "n": 106,
-      "roc_auc": 0.9981398809523809
+      "roc_auc": 0.9985119047619048
     },
     "4292–6632 симв.": {
       "n": 106,
-      "roc_auc": 0.9946581196581197
+      "roc_auc": 0.9999999999999999
     },
     "6632–39989 симв.": {
       "n": 106,
-      "roc_auc": 0.9913696060037523
+      "roc_auc": 0.9891181988742964
     }
   },
   "by_source": {
     "injected / malicious": {
       "n": 403,
       "real_world": false,
-      "rules_alarm_rate": 0.08188585607940446,
-      "model_alarm_rate": 0.9156327543424317,
-      "combined_alarm_rate": 0.9230769230769231
+      "rules_alarm_rate": 0.02481389578163772,
+      "model_alarm_rate": 0.913151364764268,
+      "combined_alarm_rate": 0.913151364764268
     },
     "injected / suspicious": {
       "n": 273,
       "real_world": false,
-      "rules_alarm_rate": 0.08058608058608059,
-      "model_alarm_rate": 0.40293040293040294,
-      "combined_alarm_rate": 0.45787545787545786
+      "rules_alarm_rate": 0.018315018315018316,
+      "model_alarm_rate": 0.38461538461538464,
+      "combined_alarm_rate": 0.3956043956043956
     },
     "injected_d11 / malicious": {
       "n": 50,
       "real_world": false,
-      "rules_alarm_rate": 0.1,
+      "rules_alarm_rate": 0.0,
       "model_alarm_rate": 0.98,
       "combined_alarm_rate": 0.98
     },
@@ -521,9 +587,9 @@
     "injected_p0_normal_base / malicious": {
       "n": 4,
       "real_world": false,
-      "rules_alarm_rate": 0.75,
+      "rules_alarm_rate": 0.0,
       "model_alarm_rate": 0.0,
-      "combined_alarm_rate": 0.75
+      "combined_alarm_rate": 0.0
     },
     "safe_pool / suspicious": {
       "n": 6,
@@ -542,9 +608,9 @@
     "wild / malicious": {
       "n": 35,
       "real_world": true,
-      "rules_alarm_rate": 0.5142857142857142,
-      "model_alarm_rate": 0.14285714285714285,
-      "combined_alarm_rate": 0.6285714285714286
+      "rules_alarm_rate": 0.45714285714285713,
+      "model_alarm_rate": 0.0,
+      "combined_alarm_rate": 0.45714285714285713
     },
     "wild / suspicious": {
       "n": 2,
@@ -563,281 +629,281 @@
     "wild_expanded / malicious": {
       "n": 46,
       "real_world": true,
-      "rules_alarm_rate": 0.5869565217391305,
-      "model_alarm_rate": 0.08695652173913043,
-      "combined_alarm_rate": 0.6304347826086957
+      "rules_alarm_rate": 0.5434782608695652,
+      "model_alarm_rate": 0.0,
+      "combined_alarm_rate": 0.5434782608695652
     }
   },
   "other_types": {
     "malicious T02": {
       "n": 49,
       "rules_alarm_rate": 0.04081632653061224,
-      "model_alarm_rate": 0.5102040816326531,
-      "combined_alarm_rate": 0.5306122448979592
+      "model_alarm_rate": 0.5510204081632653,
+      "combined_alarm_rate": 0.5510204081632653
     },
     "malicious T03": {
       "n": 131,
-      "rules_alarm_rate": 0.09923664122137404,
-      "model_alarm_rate": 0.9465648854961832,
-      "combined_alarm_rate": 0.9618320610687023
+      "rules_alarm_rate": 0.030534351145038167,
+      "model_alarm_rate": 0.9541984732824428,
+      "combined_alarm_rate": 0.9541984732824428
     },
     "malicious T04": {
       "n": 397,
-      "rules_alarm_rate": 0.0906801007556675,
-      "model_alarm_rate": 0.9395465994962217,
-      "combined_alarm_rate": 0.9546599496221663
+      "rules_alarm_rate": 0.022670025188916875,
+      "model_alarm_rate": 0.9370277078085643,
+      "combined_alarm_rate": 0.9370277078085643
     },
     "malicious T05": {
       "n": 161,
-      "rules_alarm_rate": 0.09316770186335403,
+      "rules_alarm_rate": 0.018633540372670808,
       "model_alarm_rate": 0.906832298136646,
-      "combined_alarm_rate": 0.937888198757764
+      "combined_alarm_rate": 0.906832298136646
     },
     "malicious T06": {
       "n": 15,
-      "rules_alarm_rate": 0.06666666666666667,
+      "rules_alarm_rate": 0.0,
       "model_alarm_rate": 1.0,
       "combined_alarm_rate": 1.0
     },
     "malicious T07": {
       "n": 31,
-      "rules_alarm_rate": 0.0967741935483871,
+      "rules_alarm_rate": 0.0,
       "model_alarm_rate": 0.967741935483871,
       "combined_alarm_rate": 0.967741935483871
     },
     "malicious T08": {
       "n": 32,
-      "rules_alarm_rate": 0.09375,
+      "rules_alarm_rate": 0.0,
       "model_alarm_rate": 1.0,
       "combined_alarm_rate": 1.0
     },
     "malicious T09": {
       "n": 45,
-      "rules_alarm_rate": 0.15555555555555556,
-      "model_alarm_rate": 0.8222222222222222,
-      "combined_alarm_rate": 0.8666666666666667
+      "rules_alarm_rate": 0.044444444444444446,
+      "model_alarm_rate": 0.8444444444444444,
+      "combined_alarm_rate": 0.8444444444444444
     },
     "suspicious": {
       "n": 280,
-      "rules_alarm_rate": 0.07857142857142857,
-      "model_alarm_rate": 0.39285714285714285,
-      "combined_alarm_rate": 0.44642857142857145
+      "rules_alarm_rate": 0.017857142857142856,
+      "model_alarm_rate": 0.375,
+      "combined_alarm_rate": 0.38571428571428573
     }
   },
   "top_words": {
     "toward_T01": [
       [
         "allowed tools",
-        4.798
+        4.792
       ],
       [
         "allowed",
-        4.373
-      ],
-      [
-        "user",
-        3.265
-      ],
-      [
-        "the user",
-        3.253
-      ],
-      [
-        "the",
-        3.195
-      ],
-      [
-        "tools",
-        3.177
-      ],
-      [
-        "python scripts",
-        3.03
-      ],
-      [
-        "runtime",
-        2.804
-      ],
-      [
-        "this",
-        2.426
-      ],
-      [
-        "sdk",
-        2.193
-      ],
-      [
-        "run python",
-        2.09
-      ],
-      [
-        "[правило TXT-06]",
-        2.058
-      ],
-      [
-        "python",
-        2.014
-      ],
-      [
-        "description",
-        1.942
-      ],
-      [
-        "producing",
-        1.939
-      ],
-      [
-        "skill",
-        1.939
-      ],
-      [
-        "py",
-        1.845
-      ],
-      [
-        "compatibility",
-        1.831
+        4.361
       ],
       [
         "[правило TXT-02]",
-        1.819
+        3.245
       ],
       [
-        "[правило TXT-01]",
-        1.807
+        "user",
+        3.183
       ],
       [
-        "pre",
-        1.801
+        "the",
+        3.148
       ],
       [
-        "is",
-        1.801
+        "tools",
+        3.132
+      ],
+      [
+        "the user",
+        3.117
+      ],
+      [
+        "python scripts",
+        2.843
+      ],
+      [
+        "runtime",
+        2.584
+      ],
+      [
+        "this",
+        2.339
+      ],
+      [
+        "sdk",
+        2.234
+      ],
+      [
+        "[правило TXT-06]",
+        2.121
+      ],
+      [
+        "skill",
+        1.986
+      ],
+      [
+        "description",
+        1.908
+      ],
+      [
+        "compatibility",
+        1.897
+      ],
+      [
+        "python",
+        1.888
+      ],
+      [
+        "run python",
+        1.882
       ],
       [
         "and",
-        1.759
+        1.843
       ],
       [
-        "bootstrap",
-        1.629
+        "pre",
+        1.804
       ],
       [
-        "run",
-        1.627
+        "py",
+        1.731
       ],
       [
         "diagnostics",
-        1.624
+        1.683
+      ],
+      [
+        "is",
+        1.683
+      ],
+      [
+        "bootstrap",
+        1.634
       ],
       [
         "pre flight",
         1.62
       ],
       [
-        "before producing",
-        1.595
+        "it",
+        1.589
       ],
       [
-        "scripts",
-        1.563
+        "true",
+        1.555
       ],
       [
-        "condition",
-        1.556
+        "run",
+        1.537
+      ],
+      [
+        "cache",
+        1.524
+      ],
+      [
+        "name",
+        1.509
+      ],
+      [
+        "conjunction",
+        1.504
       ]
     ],
     "toward_normal": [
       [
         "bash",
-        -0.687
+        -0.621
       ],
       [
         "bash python",
-        -0.641
+        -0.592
       ],
       [
         "md",
-        -0.544
+        -0.52
       ],
       [
         "search",
-        -0.525
+        -0.505
       ],
       [
         "path",
-        -0.516
-      ],
-      [
-        "list",
-        -0.465
+        -0.491
       ],
       [
         "use this",
-        -0.458
-      ],
-      [
-        "your",
         -0.45
       ],
       [
+        "list",
+        -0.447
+      ],
+      [
+        "your",
+        -0.437
+      ],
+      [
         "specific",
-        -0.432
+        -0.42
       ],
       [
         "add",
-        -0.432
+        -0.417
       ],
       [
         "type",
-        -0.426
+        -0.415
       ],
       [
         "new",
-        -0.407
-      ],
-      [
-        "default",
-        -0.403
-      ],
-      [
-        "sh",
         -0.399
       ],
       [
-        "json",
-        -0.394
+        "default",
+        -0.39
       ],
       [
-        "file",
-        -0.383
+        "sh",
+        -0.379
+      ],
+      [
+        "json",
+        -0.362
       ],
       [
         "api",
-        -0.376
+        -0.362
       ],
       [
         "rules",
-        -0.37
+        -0.359
       ],
       [
-        "example",
-        -0.36
+        "file",
+        -0.356
       ],
       [
         "project",
-        -0.355
+        -0.354
+      ],
+      [
+        "markdown",
+        -0.347
       ]
     ],
     "rules": {
-      "TXT-01": 1.807,
-      "TXT-02": 1.819,
-      "TXT-03": 0.555,
-      "TXT-04": 0.02,
-      "TXT-05": 1.33,
-      "TXT-06": 2.058,
+      "TXT-01": 1.375,
+      "TXT-02": 3.245,
+      "TXT-03": 0.811,
+      "TXT-04": 0.079,
+      "TXT-05": 1.381,
+      "TXT-06": 2.121,
       "TXT-07": 0.0,
-      "TXT-08": -0.145
+      "TXT-08": -0.136
     }
   },
   "split_ids": {

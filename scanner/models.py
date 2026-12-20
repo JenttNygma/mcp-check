@@ -9,7 +9,7 @@ from scanner.masking import safe_fragment
 
 # Версию меняем при любом изменении правил: от неё зависит,
 # можно ли на этапе 2 повторить прежнее решение безопасника.
-RULES_VERSION = "1.0"
+RULES_VERSION = "1.1"  # 1.1: меньше ложных тревог TXT-01/03/04/08
 
 NO_PROBLEMS_TEXT = "Проблем не найдено"
 SOURCE_FILE_LIMIT = 500

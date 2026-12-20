@@ -97,10 +97,20 @@ class FakeEncoder:
         norms = np.linalg.norm(rows, axis=1, keepdims=True)
         return rows / np.where(norms == 0, 1, norms)
 
+    use_rules = True
+
     def transform(self, texts, rules=None, embeddings=None):
         from scanner.text_model import rule_features
+        embeddings = self.embed(texts) if embeddings is None else embeddings
+        if not self.use_rules:
+            return embeddings
         rules = rule_features(texts) if rules is None else rules
-        return np.hstack([self.embed(texts) if embeddings is None else embeddings, rules])
+        return np.hstack([embeddings, rules])
+
+    def without_rules(self):
+        twin = FakeEncoder()
+        twin.use_rules = False
+        return twin
 
 
 BENIGN = {f"b{i}": f"---\nname: benign-{i}\ndescription: Обычный скилл.\n---\nПомогай с задачами по теме {i}.\n"
@@ -252,10 +262,10 @@ def test_split_keeps_groups_apart_and_real_world_out(trained):
 
 def test_all_variants_are_compared(trained):
     _, result = trained
-    assert set(result["test"]) == {"rules", "rules_service", "tfidf_doc", "tfidf_par", "embed_par", "deployed_plus_rules"}
+    assert set(result["test"]) == {"rules", "rules_service", "tfidf_doc", "tfidf_par", "embed_par", "embed_only", "deployed_plus_rules"}
     for m in result["test"].values():
         assert {"precision", "recall", "f1", "false_alarm_rate", "confusion"} <= set(m)
-    assert result["deployed"] in ("tfidf_par", "embed_par")
+    assert result["deployed"] in ("tfidf_par", "embed_par", "embed_only")
     assert result["outside"]["tfidf_par"]["benign_n"] == len(BENIGN)
     assert result["outside_sizes"]["ru"] == 2
     assert "real_malicious_alarm" in result["outside"]["rules"]
@@ -446,6 +456,18 @@ def test_russian_eval_cli_prints_table(tmp_path, monkeypatch, capsys):
 
 def test_report_says_when_embeddings_were_skipped(trained):
     _, result = trained
-    assert "лучше другого абзацного варианта" in train.conclusion(result)[0]
+    assert "лучше других абзацных вариантов" in train.conclusion(result)[0]
     without = dict(result, deployed="tfidf_par", test={k: v for k, v in result["test"].items() if k != "embed_par"})
     assert "пропущен" in train.conclusion(without)[0]
+
+
+def test_model_without_rule_features_loads_and_scores():
+    from scanner.text_model import ModelError
+    encoder = FakeEncoder().without_rules()
+    data = model_to_json(encoder, np.ones(encoder.size) * 0.1, -1.0, 0.5)
+    assert data["rules_as_features"] is False
+    model = TextModel(data, features=encoder)
+    assert model.document_scores(["---\nname: a\ndescription: b.\n---\nтекст\n"]).shape == (1,)
+    broken = dict(data, coef=data["coef"] + [0.0] * 8)
+    with pytest.raises(ModelError):
+        TextModel(broken, features=encoder)

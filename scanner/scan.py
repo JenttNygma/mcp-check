@@ -3,16 +3,23 @@
 import hashlib
 from datetime import datetime, timezone
 
+from scanner.bundle import SkillBundle, read_zip
 from scanner.changes import canonical_hash, server_parts, skill_parts, tool_list_parts
 from scanner.identity import file_identity, server_identity
-from scanner.models import LEVEL_ORDER, RULES_VERSION, Finding, ModelVerdict, ObjectKind, ScanResult, Severity
-from scanner.parsers import ParsedConfig, ParsedSkill, ParsedToolList, parse
+from scanner.models import LEVEL_ORDER, RULES_VERSION, Finding, ModelVerdict, ObjectKind, Part, ScanResult, Severity
+from scanner.parsers import MAX_FILE_SIZE, ParsedConfig, ParsedSkill, ParsedToolList, ParseError, parse
 from scanner.rules import check_server, check_text_fields
+from scanner.script_rules import check_files
 from scanner.text_model import ModelError, get_model
 
 SKILL_NOTE = (
-    "Проверен только текст SKILL.md. Скрипты и другие файлы скилла сервис не проверяет: "
-    "опасный код в них этой проверкой не найти."
+    "Проверен только текст SKILL.md. Скрипты и другие файлы скилла сервис не видел: чтобы "
+    "проверить и их, загрузите скилл целиком zip-архивом."
+)
+FILES_NOTE = (
+    "Скрипты проверены правилами SCR: они ищут известные приёмы (скачать и выполнить код, "
+    "украсть ключи, добавить себя в автозапуск). Новый или хорошо спрятанный приём правила "
+    "пропустят, поэтому код скилла всё равно стоит прочитать."
 )
 ANNOTATIONS_NOTE = (
     "Поле annotations (например readOnlyHint) задаёт автор сервера, и по спецификации MCP "
@@ -63,8 +70,66 @@ def _sorted(findings: list[Finding]) -> list[Finding]:
     return sorted(findings, key=lambda f: (-LEVEL_ORDER[f.severity.value], f.rule_id))
 
 
+def _bundle_hash(bundle: SkillBundle) -> str:
+    """Отпечаток скилла целиком: SKILL.md и все файлы (путь и хеш каждого)."""
+    items = {"SKILL.md": bundle.skill_md, **bundle.files}
+    lines = "".join(f"{path}\0{hashlib.sha256(data).hexdigest()}\n" for path, data in sorted(items.items()))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def scan_bundle(bundle: SkillBundle) -> ScanResult:
+    """Скилл целиком: SKILL.md правилами и моделью, остальные файлы правилами SCR и TXT."""
+    filename = bundle.source_file
+    parsed = parse(bundle.skill_md, filename)
+    if not isinstance(parsed, ParsedSkill):
+        raise ParseError(f"{filename} не похож на SKILL.md: нет YAML-шапки с name и description.")
+    findings = check_text_fields(parsed.fields)
+    files = check_files(bundle.files)
+    findings.extend(files.findings)
+    notes = [f"Проверены SKILL.md и ещё {files.checked} файлов скилла."]
+    if files.binary:
+        notes[0] += f" Не проверялись {files.binary} файлов: картинки, шрифты, стили, таблицы."
+    if bundle.skipped:
+        shown = "; ".join(bundle.skipped[:5]) + ("; …" if len(bundle.skipped) > 5 else "")
+        notes.append(f"Пропущено файлов: {len(bundle.skipped)} ({shown}).")
+    notes.append(FILES_NOTE)
+    verdict, rules_version = _apply_model(parsed.fields[0].text, findings, notes)
+    parts = skill_parts(parsed.description, parsed.body)
+    for path, data in bundle.files.items():
+        parts[f"файл {path}"] = Part(hash=hashlib.sha256(data).hexdigest())
+    digest = _bundle_hash(bundle)
+    return ScanResult(kind=ObjectKind.skill, name=parsed.name, model=verdict, rules_version=rules_version,
+                      findings=_sorted(findings), notes=notes, identity=file_identity(digest), parts=parts,
+                      source_file=filename, sha256=digest, scanned_at=datetime.now(timezone.utc))
+
+
+def scan_zip(content: bytes, filename: str) -> list[ScanResult]:
+    """Архив со скиллом или с несколькими скиллами. Скилл с ошибкой не мешает остальным."""
+    if len(content) > MAX_FILE_SIZE:
+        raise ParseError(f"Файл {filename} больше 1 МБ ({len(content)} байт). Такие файлы не проверяем.")
+    results, errors = [], []
+    for bundle in read_zip(content, filename):
+        try:
+            results.append(scan_bundle(bundle))
+        except ParseError as error:
+            errors.append(str(error))
+    if not results:
+        raise ParseError(" ".join(errors) or f"В архиве {filename} нечего проверять.")
+    if errors:
+        note = "Не удалось проверить другие скиллы из архива: " + " ".join(errors)
+        for result in results:
+            result.notes.append(note)
+    return results
+
+
+def is_zip(content: bytes, filename: str) -> bool:
+    return filename.lower().endswith(".zip") or content[:4] == b"PK\x03\x04"
+
+
 def scan(content: bytes, filename: str) -> list[ScanResult]:
     """Проверить файл. Ошибка разбора выбрасывается как ParseError, а не превращается в «без проблем»."""
+    if is_zip(content, filename):
+        return scan_zip(content, filename)
     parsed = parse(content, filename)
     sha256 = hashlib.sha256(content).hexdigest()
     now = datetime.now(timezone.utc)

@@ -12,3 +12,20 @@ gatherUsageStats = false
 [client]
 # Без кнопки Deploy: публиковать прототип не нужно.
 toolbarMode = "minimal"
+
+[theme]
+# Светлая спокойная тема. Шрифты системные: ничего не загружаем из интернета.
+base = "light"
+primaryColor = "#2563eb"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f6fb"
+textColor = "#1e293b"
+borderColor = "#e2e8f0"
+dataframeBorderColor = "#e2e8f0"
+dataframeHeaderBackgroundColor = "#f4f6fb"
+baseRadius = "0.6rem"
+showWidgetBorder = true
+headingFontWeights = [700, 650, 600]
+
+[theme.sidebar]
+backgroundColor = "#f4f6fb"

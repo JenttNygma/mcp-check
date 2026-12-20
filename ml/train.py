@@ -63,6 +63,7 @@ NAMES = {
     "tfidf_doc": "TF-IDF по всему тексту (первая версия)",
     "tfidf_par": "TF-IDF по абзацам + правила как признаки",
     "embed_par": "Эмбеддинги e5 по абзацам + правила как признаки",
+    "embed_only": "Эмбеддинги e5 по абзацам (без правил)",
     "deployed_plus_rules": "Выбранная модель + правила (как в сервисе)",
 }
 
@@ -364,6 +365,16 @@ def run(cases: list[Case], benign: dict[str, str] | None = None, ru: list[tuple[
         chosen["embed_par"] = {"alpha": alpha, "val_auc": auc}
         models["embed_par"] = (encoder, clf_ep)
 
+        # Тот же вариант без признаков-правил: правила и так работают в сервисе отдельно.
+        log("Эмбеддинги по абзацам без правил...")
+        x_emb = table.embeddings
+        clf_eo, alpha, auc = fit_lr(x_emb[train_ids], p_labels,
+                                    lambda c: doc_max(c.predict_proba(x_emb)[:, 1], doc_ids["val"]), y_val)
+        par_eo = clf_eo.predict_proba(x_emb)[:, 1]
+        scores["embed_only"] = {n: doc_max(par_eo, ids) for n, ids in doc_ids.items()}
+        chosen["embed_only"] = {"alpha": alpha, "val_auc": auc}
+        models["embed_only"] = (encoder.without_rules(), clf_eo)
+
     # ---- пороги на проверочной части ----
     thresholds = {name: fpr_threshold(y_val, s["val"]) for name, s in scores.items()}
     rule_levels = [lv for lv in (1, 2, 3, 4) if (doc_rules["val"][y_val == 0] >= lv).mean() <= TARGET_FPR]
@@ -400,7 +411,7 @@ def run(cases: list[Case], benign: dict[str, str] | None = None, ru: list[tuple[
             result["ru"] = metrics(ru_y, alarms(name, "ru"))
         return result
 
-    candidates = [n for n in ("tfidf_par", "embed_par") if n in scores]
+    candidates = [n for n in ("tfidf_par", "embed_par", "embed_only") if n in scores]
 
     def utility(o: dict) -> float:
         value = o.get("real_malicious_alarm", 0.0) - o.get("benign_false_alarm", 0.0)
@@ -547,7 +558,7 @@ def conclusion(r: dict) -> list[str]:
     t, o, dep = r["test"], r["outside"], r["deployed"]
     if "embed_par" in t:
         lines = [f"В сервис выбран вариант «{NAMES[dep]}»: на новых данных (реальные вредоносные, настоящие "
-                 "нормальные скиллы, русский набор) он лучше другого абзацного варианта."]
+                 "нормальные скиллы, русский набор) он лучше других абзацных вариантов."]
     else:
         lines = [f"В сервис попал вариант «{NAMES[dep]}» без сравнения: модель эмбеддингов была недоступна, "
                  "вариант с эмбеддингами пропущен."]
