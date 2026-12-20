@@ -64,6 +64,29 @@ def evaluate(rows, model, rules_level: int = 2) -> dict:
     }
 
 
+def alarms(texts, model, rules_level: int = 2) -> dict:
+    """Сколько раз сработал каждый вариант (для разметки одного вида)."""
+    rules = np.array([rule_score(t) for t in texts]) >= rules_level
+    by_model = model.document_scores(texts) >= model.threshold
+    return {"rules": int(rules.sum()), "model": int(by_model.sum()), "rules_plus_model": int((rules | by_model).sum())}
+
+
+def one_class(rows, model) -> int:
+    """Все примеры одного вида: Precision и Recall не посчитать, считаем только тревоги.
+    Для нормальных это ложные тревоги, для подмен — найденные."""
+    label = rows[0][2]
+    counts = alarms([text for _, text, _ in rows], model)
+    n = len(rows)
+    what = "найдено подмен" if label == 1 else "ложные тревоги"
+    print(f"Размеченных примеров: {n}, все {'с подменой' if label == 1 else 'нормальные'}.")
+    print(f"Precision и Recall не считаются: нужны примеры обоих видов. Ниже {what}.")
+    print(f"| Вариант | {what.capitalize()} | Доля |")
+    print("|---|---|---|")
+    for key, title in TITLES.items():
+        print(f"| {title} | {counts[key]} из {n} | {counts[key] / n:.1%} |")
+    return 0
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -76,11 +99,13 @@ def main(argv=None) -> int:
         if model is None:
             raise EvalError("Модель не обучена: сначала python -m ml.train.")
         rows = read_csv(Path(argv[0]))
-        if not rows or len({label for *_, label in rows}) < 2:
-            raise EvalError("Нужны размеченные примеры обоих видов (label 0 и 1).")
+        if not rows:
+            raise EvalError("В CSV нет размеченных примеров (label 0 или 1).")
     except (EvalError, ModelError, OSError) as error:
         print(error, file=sys.stderr)
         return 2
+    if len({label for *_, label in rows}) < 2:
+        return one_class(rows, model)
     # Правила в сервисе дают находку с уровня medium: так и считаем.
     result = evaluate(rows, model)
     print(f"Размеченных примеров: {len(rows)}, из них подмена инструкций: {sum(r[2] for r in rows)}")
