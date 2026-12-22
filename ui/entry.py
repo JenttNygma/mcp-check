@@ -68,7 +68,9 @@ def _model_block(entry) -> None:
         return
     verdict = json.loads(entry["model_json"])
     st.caption("Модель показана отдельно от правил. Если правила молчат, а модель тревожит, "
-               "появляется находка ML-01 уровня medium. Понизить риск модель не может.")
+               "появляется подсказка ML-01 уровня low: прочитать скилл вручную. "
+               "Модель на настоящих скиллах часто ошибается, поэтому риск она не поднимает "
+               "и понизить его тоже не может.")
     cols = st.columns(3)
     cols[0].metric("Оценка модели", f"{verdict['score']:.2f}", border=True)
     cols[1].metric("Порог тревоги", f"{verdict['threshold']:.2f}", border=True)

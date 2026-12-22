@@ -90,6 +90,26 @@ def test_model_verdict_is_shown_separately(db_file, tmp_path, monkeypatch):
     assert any("секретслово" in t.value for t in list(at.text) + list(at.code))
 
 
+def test_model_hint_filter(db_file, tmp_path, monkeypatch):
+    """Фильтр «подсказка модели» оставляет только скиллы с ML-01."""
+    from tests.test_ml import SKILL_QUIET, tiny_model
+
+    monkeypatch.setenv("MCP_CHECK_MODEL", str(tiny_model(tmp_path / "m.json")))
+    conn = db.connect(db_file)
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    for content, name in [(SKILL_QUIET.encode(), "SKILL.md"),
+                          ((examples / "mcp_team.json").read_bytes(), "mcp_team.json")]:
+        for result in scan(content, name):
+            service.submit(conn, result, load_policy(), load_controls(), date.today())
+    total = len(service.list_entries(conn))
+    conn.close()
+    at = open_page("Реестр")
+    next(t for t in at.toggle if "подсказкой модели" in t.label).set_value(True).run()
+    assert not at.exception, at.exception
+    assert total > 1
+    assert any(t.value == f"Показано 1 из {total}" for t in at.text)
+
+
 def test_catalog_button_loads_skills(db_file, tmp_path, monkeypatch):
     from tests.test_scripts import SKILL, make_zip
 

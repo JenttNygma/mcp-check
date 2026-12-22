@@ -21,7 +21,11 @@ def _filters(rows: list[dict]) -> list[dict]:
         kinds = c2.multiselect("Вид", list(KIND_SHORT), format_func=KIND_SHORT.get, placeholder="все виды")
         levels = c3.multiselect("Риск", LEVELS_ALL, format_func=level_label, placeholder="все уровни")
         statuses = c4.multiselect("Статус", STATUSES, format_func=status_label, placeholder="все статусы")
-        only_alarm = st.toggle("Только с тревогой (medium и выше)")
+        t1, t2 = st.columns(2)
+        only_alarm = t1.toggle("Только с тревогой (medium и выше)")
+        only_hint = t2.toggle("Только с подсказкой модели (ML-01)",
+                              help="Правила молчат, а модель просит прочитать скилл вручную. "
+                                   "Модель часто ошибается, поэтому это уровень low.")
     q = query.strip().lower()
     result = []
     for r in rows:
@@ -36,6 +40,8 @@ def _filters(rows: list[dict]) -> list[dict]:
         if statuses and r["status"] not in statuses:
             continue
         if only_alarm and r["risk_level"] not in ("medium", "high", "critical"):
+            continue
+        if only_hint and '"ML-01"' not in r["findings_json"]:
             continue
         result.append(r)
     return result
