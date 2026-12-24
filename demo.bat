@@ -26,6 +26,9 @@ if exist "data\registry.db" (
   echo Реестра data\registry.db нет: показ начнётся с пустого реестра.
 )
 set "MCP_CHECK_DB=%~dp0data\demo.db"
+rem Если модель эмбеддингов лежит в проекте (models\hf, так бывает после переноса на другой компьютер),
+rem берём её оттуда, а не из общего кэша пользователя.
+if exist "%~dp0models\hf" set "HF_HUB_CACHE=%~dp0models\hf"
 rem Без интернета: модель эмбеддингов берётся только из локального кэша.
 set "HF_HUB_OFFLINE=1"
 echo Через несколько секунд интерфейс откроется в браузере: http://localhost:%MCP_CHECK_PORT%

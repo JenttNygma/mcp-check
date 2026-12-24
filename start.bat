@@ -19,6 +19,9 @@ if errorlevel 1 (
   exit /b 1
 )
 :run
+rem Если модель эмбеддингов лежит в проекте (models\hf, так бывает после переноса на другой компьютер),
+rem берём её оттуда, а не из общего кэша пользователя.
+if exist "%~dp0models\hf" set "HF_HUB_CACHE=%~dp0models\hf"
 if "%MCP_CHECK_PORT%"=="" set "MCP_CHECK_PORT=8501"
 netstat -ano | findstr /r /c:":%MCP_CHECK_PORT% .*LISTENING" >nul
 if not errorlevel 1 (
