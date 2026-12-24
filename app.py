@@ -31,7 +31,11 @@ PAGES = {
 with st.sidebar:
     st.markdown("### :material/shield_lock: MCP-check")
     st.caption("Проверка MCP-серверов и скиллов перед допуском")
-    choice = st.radio("Раздел", list(PAGES), format_func=lambda p: f"{PAGES[p][1]} {p}",
+    # Страницу можно открыть сразу по адресу: http://localhost:8501/?page=Реестр
+    # (удобно для показа и скриншотов). Неизвестное значение просто открывает «Обзор».
+    asked = st.query_params.get("page")
+    start = list(PAGES).index(asked) if asked in PAGES else 0
+    choice = st.radio("Раздел", list(PAGES), index=start, format_func=lambda p: f"{PAGES[p][1]} {p}",
                       captions=[PAGES[p][2] for p in PAGES], label_visibility="collapsed")
     waiting = service.stats(ctx.conn)["waiting"]
     if waiting:

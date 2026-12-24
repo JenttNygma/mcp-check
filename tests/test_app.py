@@ -34,6 +34,16 @@ def test_pages_on_empty_db(db_file, page):
     open_page(page)
 
 
+@pytest.mark.parametrize("asked, shown", [("Реестр", "Реестр"), ("нет-такой", "Обзор")])
+def test_page_from_address(db_file, asked, shown):
+    """Страницу можно открыть по адресу ?page=…; неизвестное значение открывает «Обзор»."""
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.query_params["page"] = asked
+    at.run()
+    assert not at.exception, at.exception
+    assert at.sidebar.radio[0].value == shown
+
+
 @pytest.mark.parametrize("page", PAGES)
 def test_pages_on_filled_db(db_file, page):
     conn = db.connect(db_file)
